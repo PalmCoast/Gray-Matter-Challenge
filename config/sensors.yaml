@@ -1,0 +1,52 @@
+# ---------------------------------------------------------------------------
+# Hardware list and scanner settings for the PRACTICE project.
+#
+# Everything here is a practice assumption for a toy scene. Before the real
+# challenge, replace these with numbers copied from the manufacturers' datasheets
+# and keep the datasheet link next to each one (the challenge asks for that).
+# ---------------------------------------------------------------------------
+
+hangar:
+  # Toy hangar: a plain box. Metres, z up, origin at the centre of the floor.
+  # (The real challenge hangar is about 80 x 72 m with a pitched roof.)
+  length_x: 30.0
+  width_y: 22.0
+  height_z: 10.0
+
+scanner:
+  model: "Leica RTC360 (terrestrial laser scanner)"
+  datasheet: "https://leica-geosystems.com/products/laser-scanners/scanners/leica-rtc360"
+  # ASSUMPTION: 1.0 mm range noise (1 sigma). The datasheet quotes 1.0 mm + 10 ppm
+  # range accuracy; check the exact wording on the datasheet before relying on it.
+  range_noise_mm: 1.0
+  min_range_m: 0.5
+  max_range_m: 130.0
+  # ASSUMPTION: up to 2,000,000 points per second (RTC360 datasheet figure).
+  points_per_second: 2000000
+  # ASSUMPTION: fixed overhead per scan for levelling, starting up and saving.
+  setup_seconds_per_scan: 20
+  # Field of view of a full dome scan: 360 deg around, -45 to +90 deg up/down.
+  elevation_min_deg: -45
+  elevation_max_deg: 90
+
+platform:
+  # The scanner rides on a small mobile robot so it can be driven to each station.
+  model: "MiR250 mobile robot + tripod mast (PRACTICE placeholder)"
+  scanner_height_m: 1.8      # height of the scanner above the floor
+  drive_speed_m_s: 1.0       # ASSUMPTION: average driving speed between stations
+  # ASSUMPTION: the robot only knows where it stopped to within a few cm and a
+  # degree. This is why we re-align every scan to the hangar with ICP.
+  odometry_error_m: 0.05
+  odometry_error_deg: 0.8
+
+plan:
+  max_sensors: 20            # challenge limit: at most 20 perception sensors
+  survey_step_deg: 0.5       # coarse, quick scan used only to FIND the object
+  # PRACTICE angular step for the fine scans, in degrees. 0.06 deg gives about
+  # 1-3 million beams per aimed scan on this toy scene. The real RTC360 can be
+  # set much finer (its finest setting is about 0.009 deg), which gives the
+  # ~2 mm point spacing that 3 mm coverage needs, but needs far more memory
+  # and time. Coarsen here keeps the practice run quick.
+  practice_fine_step_deg: 0.06
+  stations_on_ring: 12       # stations spread around the object
+  ring_clearance_m: 1.5      # how far outside the object's edge the stations stand
