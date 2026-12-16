@@ -1,38 +1,44 @@
-"""The known empty hangar, as the planner is allowed to know it.
+"""The map: the hangar STL, which the rules allow the planner to read.
 
-In the real challenge the hangar model is given. Here the planner rebuilds the
-same plain box from the dimensions in config/sensors.yaml. It knows nothing
-about what is parked inside.
+Used for three things:
+  1. ICP: a point cloud of the hangar surfaces to line scans up against.
+  2. "Is this return part of the hangar?" - distance from a point to the hangar.
+  3. Line-of-sight checks (is a reference sphere hidden behind a wall or beam?).
 """
 import numpy as np
 import open3d as o3d
+from scipy.spatial import cKDTree
 
-
-def hangar_box(cfg):
-    h = cfg["hangar"]
-    box = o3d.geometry.TriangleMesh.create_box(h["length_x"], h["width_y"], h["height_z"])
-    box.translate([-h["length_x"] / 2, -h["width_y"] / 2, 0.0])
-    return box
+from common.targets import sphere_centres
 
 
 class HangarMap:
-    def __init__(self, cfg, n_reference_points=400_000):
-        self.mesh = hangar_box(cfg)
+    def __init__(self, hangar_stl, cfg):
+        mesh = o3d.io.read_triangle_mesh(hangar_stl)
         self.scene = o3d.t.geometry.RaycastingScene()
-        self.scene.add_triangles(o3d.t.geometry.TriangleMesh.from_legacy(self.mesh))
-
-        # A point cloud of the empty hangar, used as the fixed reference for ICP.
-        o3d.utility.random.seed(7)
-        ref = self.mesh.sample_points_uniformly(n_reference_points).voxel_down_sample(0.05)
-        ref.estimate_normals(o3d.geometry.KDTreeSearchParamHybrid(radius=0.3, max_nn=30))
+        self.scene.add_triangles(o3d.t.geometry.TriangleMesh.from_legacy(mesh))
+        # Reference cloud for ICP: points spread over every hangar surface,
+        # thinned to one per 20 cm, with surface directions (normals).
+        o3d.utility.random.seed(3)
+        ref = mesh.sample_points_uniformly(1_500_000).voxel_down_sample(0.20)
+        ref.estimate_normals(o3d.geometry.KDTreeSearchParamHybrid(radius=0.6, max_nn=30))
         self.reference = ref
+        # Our surveyed reference spheres (equipment we installed).
+        self.spheres = sphere_centres(cfg)
+        self.sphere_r = cfg["targets"]["sphere_diameter_m"] / 2
+        self.sphere_tree = cKDTree(self.spheres)
 
-    def distance_to_hangar(self, points):
-        """How far each point is from the nearest hangar surface (metres)."""
-        pts = o3d.core.Tensor(np.asarray(points, dtype=np.float32))
-        return self.scene.compute_distance(pts).numpy()
+    def distance(self, pts):
+        """Distance (m) from each point to the nearest hangar surface."""
+        return self.scene.compute_distance(o3d.core.Tensor(np.asarray(pts, np.float32))).numpy()
 
-    def expected_range(self, origin, dirs_world):
-        """Distance each beam WOULD travel in the empty hangar."""
-        rays = np.hstack([np.tile(origin, (len(dirs_world), 1)), dirs_world]).astype(np.float32)
-        return self.scene.cast_rays(o3d.core.Tensor(rays))["t_hit"].numpy()
+    def first_hit(self, origin, targets):
+        """How far a straight line from origin towards each target gets before hitting the hangar."""
+        v = targets - origin
+        d = np.linalg.norm(v, axis=1)
+        rays = np.hstack([np.broadcast_to(origin, v.shape), v / d[:, None]]).astype(np.float32)
+        return self.scene.cast_rays(o3d.core.Tensor(rays))["t_hit"].numpy(), d
+
+    def near_sphere(self, pts, margin=0.06):
+        d, _ = self.sphere_tree.query(pts, k=1)
+        return d < self.sphere_r + margin

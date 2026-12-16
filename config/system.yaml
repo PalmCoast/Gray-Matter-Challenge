@@ -1,0 +1,160 @@
+# =============================================================================
+# SYSTEM CONFIGURATION - the hardware we install in the hangar, and run settings.
+#
+# Both the simulator (sim/) and the autonomy (planner/) read this file. That is
+# allowed: it describes OUR equipment (where we bolted scanners and targets),
+# not the unknown object. Only sim/ and eval/ ever see the object STL.
+#
+# Every product number below comes from the maker's published datasheet (link
+# given). Where the datasheet gives no number, the value is marked ASSUMPTION
+# and listed in docs/decision_log.md as something to verify.
+# =============================================================================
+
+hangar_stl: data/Hangar_model.stl
+
+# -----------------------------------------------------------------------------
+# Sensor product: Leica RTC360 terrestrial laser scanner (used everywhere)
+# -----------------------------------------------------------------------------
+scanner_models:
+  RTC360:
+    make_model: "Leica Geosystems RTC360"
+    datasheet: "https://leica-geosystems.com/products/laser-scanners/scanners/leica-rtc360"
+    spec_sheet_copy: "https://atgusa.com/product_specs/leica-rtc360-product-specifications/"
+    field_of_view_deg: {horizontal: 360, vertical: 300}   # datasheet: 360 x 300 deg
+    # Upright mount sees from 60 deg below level up to straight overhead.
+    # (300 deg vertical = a 60 deg blind cone pointing at the tripod.)
+    elevation_upright_deg: [-60, 90]
+    elevation_inverted_deg: [-90, 60]
+    range_m: [0.5, 130.0]                 # datasheet: min 0.5 m, max 130 m
+    measurement_rate_pts_s: 2000000       # datasheet: up to 2,000,000 pts/s
+    # Resolution settings on the scanner (datasheet: 3 / 6 / 12 mm at 10 m).
+    # angle_step = point spacing at 10 m / 10 m, converted to degrees.
+    resolution_settings:
+      high:   {spacing_mm_at_10m: 3,  step_deg: 0.0172, scan_seconds: 102}
+      medium: {spacing_mm_at_10m: 6,  step_deg: 0.0344, scan_seconds: 51}
+      low:    {spacing_mm_at_10m: 12, step_deg: 0.0688, scan_seconds: 26}
+    # scan_seconds: ASSUMPTION based on Leica's published "full dome under
+    # 2 minutes" figure; the per-setting times must be checked on the datasheet.
+    accuracy:
+      range_accuracy_mm: 1.0              # datasheet: 1.0 mm + 10 ppm
+      range_accuracy_ppm: 10
+      angular_accuracy_arcsec: 18         # datasheet: 18"
+      point_accuracy_mm: {at_10m: 1.9, at_20m: 2.9, at_40m: 5.3}   # datasheet, 68% level
+    # REALISM: the challenge says "realistic tolerances, not best case". We
+    # use the ACCURACY numbers (not the smaller "range noise" numbers) as the
+    # per-point noise, and multiply by a derating factor on top.
+    noise_derate_factor: 1.25
+    battery:
+      type: "2 x Leica GEB364 internal Li-ion"
+      run_time_h: 4.0                     # datasheet: typically up to 4 hours
+      charge_time_h: 3.0                  # ASSUMPTION - verify in GKL341 charger manual
+    body_radius_m: 0.20                   # RTC360 is 120 x 240 x 230 mm; 0.2 m keeps a margin
+
+# -----------------------------------------------------------------------------
+# Mobile platform product: MiR250 autonomous mobile robot
+# -----------------------------------------------------------------------------
+platform_models:
+  MiR250:
+    make_model: "Mobile Industrial Robots MiR250"
+    datasheet: "https://mobile-industrial-robots.com/products/robots/mir250/specifications"
+    footprint_m: {length: 0.80, width: 0.58, height: 0.30}   # datasheet
+    max_speed_m_s: 2.0                    # datasheet
+    cruise_speed_m_s: 1.2                 # our choice: slower than max near an aircraft
+    acceleration_m_s2: 0.5                # ASSUMPTION - MiR does not publish this
+    turn_rate_deg_s: 60                   # ASSUMPTION
+    settle_s: 3                           # wait for the robot to stop rocking before a scan
+    # Datasheet "moving to position" accuracy: +/-60 mm x, +/-85 mm y, +/-4 deg.
+    # We treat each +/- value as 2 sigma. This is the robot's OWN idea of where
+    # it is; our registration must do much better than this.
+    arrival_error_sigma: {x_m: 0.030, y_m: 0.0425, yaw_deg: 2.0}
+    floor_tilt_sigma_deg: 0.02            # ASSUMPTION: small roll/pitch from floor unevenness
+    battery:
+      run_time_h: 13.0                    # datasheet: up to 13 h with max payload
+      charge_ratio: 16                    # datasheet: up to 1:16 (10 min -> 2 h 40 min)
+    built_in_sensors_counted_as: 1        # GMR ruling: each MiR250 base counts as 1 sensor
+
+# -----------------------------------------------------------------------------
+# What we install. Fixed scanners are bolted to brackets and surveyed once
+# with a total station when installed, so their nominal pose is known to a
+# few millimetres. They still re-check their pose every run against the
+# reference spheres (see targets below).
+# -----------------------------------------------------------------------------
+fixed_scanners:
+  install_error_sigma: {xyz_m: 0.005, angle_deg: 0.05}   # bracket creep since the survey
+  units:
+    # 12 m catwalk, the four corners: scanner centre 0.35 m above the 13.1 m rail top
+    - {id: C12_NW, model: RTC360, mount: upright, xyz: [-38.1,  34.1, 13.45]}
+    - {id: C12_NE, model: RTC360, mount: upright, xyz: [ 38.1,  34.1, 13.45]}
+    - {id: C12_SW, model: RTC360, mount: upright, xyz: [-38.1, -34.1, 13.45]}
+    - {id: C12_SE, model: RTC360, mount: upright, xyz: [ 38.1, -34.1, 13.45]}
+    # 6 m catwalk, the middle of each wall: lower, closer side views
+    - {id: C6_N,  model: RTC360, mount: upright, xyz: [  0.0,  34.1, 7.45]}
+    - {id: C6_S,  model: RTC360, mount: upright, xyz: [  0.0, -34.1, 7.45]}
+    - {id: C6_W,  model: RTC360, mount: upright, xyz: [-38.1,   0.0, 7.45]}
+    - {id: C6_E,  model: RTC360, mount: upright, xyz: [ 38.1,   0.0, 7.45]}
+    # Hung upside-down under the parked crane hook (hook bottom is at 19.5 m)
+    - {id: HOOK,  model: RTC360, mount: inverted, xyz: [-12.0, 6.0, 19.0]}
+
+mobile_scanners:
+  # Docks are in the two south corners (the NE corner has the stair tower).
+  # Two identical MiR250 robots, each carrying an RTC360 low down (centre
+  # 0.60 m above the floor). Low is good for undersides of wings and body.
+  units:
+    - {id: AMR_A, platform: MiR250, model: RTC360, mount: upright, scanner_height_m: 0.60, dock_xy_yaw: [-36.0, -33.0, 0.0]}
+    - {id: AMR_B, platform: MiR250, model: RTC360, mount: upright, scanner_height_m: 0.60, dock_xy_yaw: [ 36.0, -33.0, 180.0]}
+  robot_top_m: 0.75                       # deck 0.30 m + scanner 0.45 m with mount
+
+# -----------------------------------------------------------------------------
+# Reference spheres (fiducials). 200 mm matte spheres on wall brackets and on
+# catwalk rail posts, surveyed once with a total station. Every scanner finds
+# the spheres it can see, fits their centres, and solves its own pose from
+# them. This is how we get millimetre poses without trusting odometry.
+# -----------------------------------------------------------------------------
+targets:
+  sphere_diameter_m: 0.200
+  survey_error_sigma_m: 0.0005            # total-station survey of each centre
+  wall_rows:
+    heights_m: [1.5, 3.0]
+    spacing_m: 8.0
+    offset_from_wall_m: 0.15
+  rail_rows:
+    centre_heights_m: [7.35, 13.35]       # 0.25 m above each rail top
+    spacing_m: 10.0
+    rail_line: {x: 38.5, y: 34.5}
+
+# -----------------------------------------------------------------------------
+# Run settings. "practice" keeps a 787-size run to roughly 10 minutes of
+# computer time by reading fewer beams than the real scanner records. "full"
+# reads every beam at the real high-resolution setting (slow, much bigger PLY).
+# -----------------------------------------------------------------------------
+modes:
+  practice:
+    survey_setting: low
+    fine_setting: high
+    max_object_rays_per_capture: 6000000  # beam budget per capture (computer limit, not hardware)
+    registration_step_deg: 0.25           # sparse beams used for the first hangar ICP
+    max_amr_stations: 24
+    merge_voxel_m: 0.0015                 # 1.5 mm: well under the 3 mm scoring tolerance
+  full:
+    survey_setting: low
+    fine_setting: high
+    max_object_rays_per_capture: 60000000
+    registration_step_deg: 0.15
+    max_amr_stations: 60
+    merge_voxel_m: 0.0010
+  test:                                   # tiny settings for the automated tests
+    survey_setting: low
+    survey_read_step_deg: 0.2             # read only every few beams of the survey
+    fine_setting: medium
+    max_object_rays_per_capture: 300000
+    registration_step_deg: 0.5
+    max_amr_stations: 2
+    merge_voxel_m: 0.003
+
+planning:
+  keep_range_m: {fixed: 45.0, mobile: 20.0}   # drop far returns: they are noisy
+  object_gap_m: 0.03                      # a return this far from any hangar surface is "not hangar"
+  amr_view_range_m: 12.0                  # stations score surface within this range
+  robot_clearance_m: 1.0                  # keep robot centre this far from any sensed object point
+  wall_margin_m: 1.2
+  grid_cell_m: 0.25

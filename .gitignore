@@ -1,16 +1,10 @@
-# outputs that can be rebuilt by running run_demo.py
 out/
-demo/index.html
-
-# large point clouds
-*.ply
-
-# Python environment and caches
+*.pyc
+__pycache__/
+.pytest_cache/
 .venv/
 venv/
-__pycache__/
-*.pyc
-.pytest_cache/
-
-# Netlify local folder
 .netlify/
+# big point clouds are outputs, rebuildable
+*.ply
+data/b787_10.stl

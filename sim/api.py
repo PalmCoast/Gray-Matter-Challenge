@@ -1,0 +1,242 @@
+"""ScanAPI - the ONLY doorway between the planner and the simulator.
+
+Real hardware gives the autonomy software a few things: it can ask a scanner
+to scan, ask a robot to drive somewhere, and read battery levels. It gets
+back measurements and the robot's OWN (imperfect) idea of where it is. It
+never gets the truth. This class plays the part of that hardware.
+
+Everything named eval_... is for scoring and logging only. The planner must
+not call those (tests/test_separation.py checks the planner's source code).
+"""
+import numpy as np
+
+from common.geometry import make_pose, rot_xyz, rot_z, apply
+from sim.scanner import RTC360
+
+
+class ScanAPI:
+    def __init__(self, world, cfg, seed=0):
+        self.world = world
+        self.cfg = cfg
+        self.rng = np.random.default_rng(seed + 1000)
+        self.collisions = []            # Rule 17: every collision is recorded here
+        self.captures = {}              # capture id -> details (true pose kept here only)
+        self.clock = {}                 # seconds used by each agent (scanner or robot)
+        self.timeline = {}              # robot id -> list of (t0, t1, xy0, xy1) for robot-robot checks
+        self.battery = {}               # robot id -> hours of run time left
+        self.scanner_on_h = {}          # scanner id -> hours its battery has been used
+        self.sensors = {}
+        self._setup_sensors()
+
+    # ------------------------------------------------------------------ setup
+    def _setup_sensors(self):
+        cfg = self.cfg
+        f = cfg["fixed_scanners"]
+        for u in f["units"]:
+            nominal = make_pose(np.eye(3), np.array(u["xyz"], float))
+            err = f["install_error_sigma"]
+            true = make_pose(rot_xyz(*self.rng.normal(0, err["angle_deg"], 3)),
+                             np.array(u["xyz"], float) + self.rng.normal(0, err["xyz_m"], 3))
+            self.sensors[u["id"]] = dict(kind="fixed", model=u["model"], mount=u["mount"],
+                                         nominal=nominal, true=true, believed=nominal)
+            self.clock[u["id"]] = 0.0
+            self.scanner_on_h[u["id"]] = 0.0
+            # Collision check: is the scanner body inside or touching the object?
+            d = self.world.dist_to_object(true[:3, 3][None])[0]
+            if d < cfg["scanner_models"][u["model"]]["body_radius_m"]:
+                self._log_collision(u["id"], "object", true[:3, 3], 0.0, "fixed scanner overlaps the object")
+        m = cfg["mobile_scanners"]
+        for u in m["units"]:
+            x, y, yaw = u["dock_xy_yaw"]
+            z = u["scanner_height_m"]
+            believed = make_pose(rot_z(yaw), [x, y, z])
+            true = self._arrival_pose(believed, u["platform"])
+            self.sensors[u["id"]] = dict(kind="mobile", model=u["model"], mount=u["mount"],
+                                         platform=u["platform"], nominal=believed, true=true,
+                                         believed=believed, z=z)
+            self.clock[u["id"]] = 0.0
+            self.timeline[u["id"]] = [(0.0, 0.0, true[:2, 3].copy(), true[:2, 3].copy())]
+            self.battery[u["id"]] = cfg["platform_models"][u["platform"]]["battery"]["run_time_h"]
+            self.scanner_on_h[u["id"]] = 0.0
+            self._check_robot_pose(u["id"], true, 0.0)
+
+    def _arrival_pose(self, believed, platform):
+        """Where the robot REALLY stops when it thinks it is at 'believed'."""
+        p = self.cfg["platform_models"][platform]
+        s = p["arrival_error_sigma"]
+        tilt = p["floor_tilt_sigma_deg"]
+        yaw_b = np.degrees(np.arctan2(believed[1, 0], believed[0, 0]))
+        R = rot_xyz(self.rng.normal(0, tilt), self.rng.normal(0, tilt), yaw_b + self.rng.normal(0, s["yaw_deg"]))
+        t = believed[:3, 3] + [self.rng.normal(0, s["x_m"]), self.rng.normal(0, s["y_m"]), 0.0]
+        return make_pose(R, t)
+
+    # -------------------------------------------------------------- planner API
+    def list_sensors(self):
+        """What the planner may know: ids, kinds, mounts and NOMINAL (installed or dock) poses."""
+        return {k: dict(kind=v["kind"], model=v["model"], mount=v["mount"], nominal=v["nominal"].copy())
+                for k, v in self.sensors.items()}
+
+    def capture(self, sensor_id, setting, start_time=None):
+        """Record one full scan at a resolution setting. Returns a capture id.
+
+        The real scanner records the whole dome; we only work out the beams the
+        planner later asks for (see rays()). Time is charged for the full scan.
+        """
+        s = self.sensors[sensor_id]
+        model = self.cfg["scanner_models"][s["model"]]
+        rs = model["resolution_settings"][setting]
+        t0 = self.clock[sensor_id] if start_time is None else max(self.clock[sensor_id], start_time)
+        self.clock[sensor_id] = t0 + rs["scan_seconds"]
+        self.scanner_on_h[sensor_id] += rs["scan_seconds"] / 3600
+        if s["kind"] == "mobile":
+            self.battery[sensor_id] -= rs["scan_seconds"] / 3600
+        cid = len(self.captures)
+        self.captures[cid] = dict(sensor=sensor_id, setting=setting, step=rs["step_deg"],
+                                  true=s["true"].copy(), t_start=t0, t_end=self.clock[sensor_id],
+                                  scanner=RTC360(self.world, model, s["mount"], np.random.default_rng(self.rng.integers(1 << 31))))
+        return cid
+
+    def rays(self, capture_id, step_deg, az_range, el_range):
+        """Beams from a capture inside an angle window, as scanner-frame point chunks.
+
+        step_deg may be coarser than the capture's setting (we read a subset of
+        the recorded beams) but never finer - the scanner did not record that.
+        """
+        c = self.captures[capture_id]
+        if step_deg < c["step"] * 0.999:
+            raise ValueError("asked for finer beams than the scan recorded")
+        yield from c["scanner"].scan_window(c["true"], step_deg, az_range, el_range)
+
+    def battery_hours_left(self, robot_id):
+        return self.battery[robot_id]
+
+    def drive(self, robot_id, waypoints_xy, final_yaw_deg, start_time=None):
+        """Drive a robot along waypoints (hangar x, y in metres).
+
+        Returns the pose the robot BELIEVES it reached (its odometry/localisation
+        estimate). The true pose differs by the MiR250's positioning error.
+        Collisions with the object, the hangar and the other robot are checked
+        along the real path and logged.
+        """
+        s = self.sensors[robot_id]
+        p = self.cfg["platform_models"][s["platform"]]
+        t = self.clock[robot_id] if start_time is None else max(self.clock[robot_id], start_time)
+        start_true = s["true"][:2, 3].copy()
+        believed_goal = make_pose(rot_z(final_yaw_deg), [waypoints_xy[-1][0], waypoints_xy[-1][1], s["z"]])
+        new_true = self._arrival_pose(believed_goal, s["platform"])
+        # The real path follows the commanded one, shifted by the error that
+        # grows from the start error to the arrival error.
+        cmd = np.array([s["believed"][:2, 3]] + [np.array(w, float) for w in waypoints_xy])
+        err0 = start_true - s["believed"][:2, 3]
+        err1 = new_true[:2, 3] - cmd[-1]
+        seg_len = np.linalg.norm(np.diff(cmd, axis=0), axis=1)
+        total = max(seg_len.sum(), 1e-6)
+        done = 0.0
+        heading = np.degrees(np.arctan2(s["believed"][1, 0], s["believed"][0, 0]))
+        for i, L in enumerate(seg_len):
+            if L < 1e-6:
+                continue
+            a, b = cmd[i], cmd[i + 1]
+            new_heading = np.degrees(np.arctan2(b[1] - a[1], b[0] - a[0]))
+            turn = abs((new_heading - heading + 180) % 360 - 180)
+            t += turn / p["turn_rate_deg_s"]
+            heading = new_heading
+            dt = self._trapezoid_time(L, p["cruise_speed_m_s"], p["acceleration_m_s2"])
+            n = max(2, int(L / 0.25) + 1)
+            for k in range(n):
+                f = k / (n - 1)
+                frac = (done + f * L) / total
+                xy = a + f * (b - a) + err0 + frac * (err1 - err0)
+                self._check_robot_xy(robot_id, xy, heading, t + f * dt)
+            p0 = a + err0 + (done / total) * (err1 - err0)
+            done += L
+            p1 = b + err0 + (done / total) * (err1 - err0)
+            self.timeline[robot_id].append((t, t + dt, p0, p1))
+            t += dt
+        final_turn = abs((final_yaw_deg - heading + 180) % 360 - 180)
+        t += final_turn / p["turn_rate_deg_s"] + p["settle_s"]
+        self.battery[robot_id] -= (t - self.clock[robot_id]) / 3600
+        self.clock[robot_id] = t
+        s["true"] = new_true
+        s["believed"] = believed_goal
+        self._check_robot_pose(robot_id, new_true, t)
+        return believed_goal.copy()
+
+    def set_localisation(self, robot_id, T_est):
+        """The planner tells the robot its corrected pose (after registration)."""
+        self.sensors[robot_id]["believed"] = T_est.copy()
+
+    def charge(self, robot_id):
+        """Robot sits on its charger until full (MiR250 charge ratio 1:16)."""
+        s = self.sensors[robot_id]
+        p = self.cfg["platform_models"][s["platform"]]["battery"]
+        used = p["run_time_h"] - self.battery[robot_id]
+        self.clock[robot_id] += used / p["charge_ratio"] * 3600
+        self.battery[robot_id] = p["run_time_h"]
+        return used / p["charge_ratio"] * 3600
+
+    @staticmethod
+    def _trapezoid_time(L, v, a):
+        """Time to drive L metres: speed up at a, cruise at v, slow down at a."""
+        if L <= v * v / a:
+            return 2 * np.sqrt(L / a)
+        return L / v + v / a
+
+    # ------------------------------------------------------------ collisions
+    def _robot_body_points(self, robot_id, xy, heading_deg):
+        s = self.sensors[robot_id]
+        fp = self.cfg["platform_models"][s["platform"]]["footprint_m"]
+        L, Wd = fp["length"] / 2, fp["width"] / 2
+        u = np.linspace(-1, 1, 7)
+        outline = np.concatenate([np.stack([u * L, np.full(7, Wd)], 1), np.stack([u * L, np.full(7, -Wd)], 1),
+                                  np.stack([np.full(7, L), u * Wd], 1), np.stack([np.full(7, -L), u * Wd], 1)])
+        c, sn = np.cos(np.deg2rad(heading_deg)), np.sin(np.deg2rad(heading_deg))
+        world = outline @ np.array([[c, sn], [-sn, c]]) + xy
+        pts = [np.column_stack([world, np.full(len(world), z)]) for z in (0.05, fp["height"])]
+        ang = np.linspace(0, 2 * np.pi, 12, endpoint=False)
+        r = self.cfg["scanner_models"][s["model"]]["body_radius_m"]
+        pts.append(np.column_stack([xy[0] + r * np.cos(ang), xy[1] + r * np.sin(ang), np.full(12, s["z"])]))
+        return np.vstack(pts)
+
+    def _check_robot_xy(self, robot_id, xy, heading, t):
+        pts = self._robot_body_points(robot_id, np.asarray(xy, float), heading)
+        if self.world.dist_to_object(pts).min() < 0.02:
+            self._log_collision(robot_id, "object", np.r_[xy, 0.0], t, "robot body touched the object")
+        if self.world.dist_to_hangar(pts[pts[:, 2] > 0.04]).min() < 0.02:
+            self._log_collision(robot_id, "hangar", np.r_[xy, 0.0], t, "robot body touched the hangar")
+        for other, tl in self.timeline.items():
+            if other == robot_id:
+                continue
+            q = self._position_at(tl, t)
+            if np.linalg.norm(q - xy) < 0.98:     # two MiR250 footprints touch below ~0.98 m
+                self._log_collision(robot_id, "robot:" + other, np.r_[xy, 0.0], t, "robots too close")
+
+    def _check_robot_pose(self, robot_id, T, t):
+        heading = np.degrees(np.arctan2(T[1, 0], T[0, 0]))
+        self._check_robot_xy(robot_id, T[:2, 3], heading, t)
+
+    @staticmethod
+    def _position_at(tl, t):
+        for t0, t1, p0, p1 in reversed(tl):
+            if t0 <= t:
+                if t >= t1 or t1 <= t0:
+                    return p1
+                return p0 + (t - t0) / (t1 - t0) * (p1 - p0)
+        return tl[0][2]
+
+    def _log_collision(self, who, what, where, t, note):
+        # Only log a new event if this pair was not already colliding very near here.
+        for c in self.collisions[-20:]:
+            if c["who"] == who and c["with"] == what and np.linalg.norm(np.array(c["where"][:2]) - where[:2]) < 0.5:
+                return
+        self.collisions.append(dict(who=who, **{"with": what}, where=[round(float(v), 3) for v in where],
+                                    time_s=round(float(t), 1), note=note))
+
+    # ------------------------------------------------- EVALUATION ONLY below
+    def eval_true_pose(self, capture_id):
+        """EVAL ONLY: the true pose of a capture, for the pose-error report."""
+        return self.captures[capture_id]["true"].copy()
+
+    def eval_true_object(self):
+        """EVAL ONLY: the true object mesh (trimesh) for coverage scoring."""
+        return self.world.object

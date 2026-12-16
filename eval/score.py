@@ -1,38 +1,62 @@
-"""EVALUATION ONLY - uses the true object shape, like the judges' scoring.
+"""EVALUATION ONLY - scores the output against the true object, like the judges.
 
-Never call this from planner/. It answers: what share of the true surface has a
-scan point within 3 mm (the 30 % coverage score), and within 10 mm / 100 mm.
+Never imported by planner/. Rules as published in the brief:
+  * a surface point is covered when a cloud point is within 3 mm of it;
+  * cloud points more than 100 mm from the true surface are ignored;
+  * points 3-100 mm away do not cover, but do count in the RMS error.
+We also report 10 mm and 100 mm coverage to see how close we are.
 
-How it works (as other candidates describe the judges' scorer):
-  1. Spread many sample points evenly over the true surface.
-  2. Throw out scan points more than 100 mm from the surface (strays).
-  3. A surface sample is 'covered at X mm' if the nearest remaining scan point
-     is within X mm.
+Works tile by tile so memory stays bounded even for tens of millions of points.
 """
 import numpy as np
 import open3d as o3d
+import trimesh
 from scipy.spatial import cKDTree
 
+from planner.cloud_store import TILE_M
 
-def score_coverage(true_mesh, cloud, n_surface_samples=300_000, seed=1):
-    o3d.utility.random.seed(seed)
-    surface = np.asarray(true_mesh.sample_points_uniformly(n_surface_samples).points)
 
+def score(true_mesh, merged_files, n_samples=1_000_000, seed=1):
+    rng_state = np.random.get_state()
+    np.random.seed(seed)
+    samples, _ = trimesh.sample.sample_surface(true_mesh, n_samples)
+    np.random.set_state(rng_state)
     scene = o3d.t.geometry.RaycastingScene()
-    scene.add_triangles(o3d.t.geometry.TriangleMesh.from_legacy(true_mesh))
-    d_cloud = scene.compute_distance(o3d.core.Tensor(cloud.astype(np.float32))).numpy()
-    kept = cloud[d_cloud <= 0.100]
-
-    result = {"scan_points": int(len(cloud)), "stray_points_over_100mm": int(len(cloud) - len(kept))}
-    if len(kept) == 0:
-        for mm in (3, 10, 100):
-            result[f"coverage_{mm}mm_pct"] = 0.0
-        result["rms_mm"] = float("nan")
-        return result
-
-    nearest, _ = cKDTree(kept).query(surface, distance_upper_bound=0.100)
-    for mm in (3, 10, 100):
-        result[f"coverage_{mm}mm_pct"] = float(np.mean(nearest <= mm / 1000.0) * 100)
-    on_surface = d_cloud <= 0.100
-    result["rms_mm"] = float(np.sqrt(np.mean(d_cloud[on_surface] ** 2)) * 1000)
-    return result
+    scene.add_triangles(o3d.t.geometry.TriangleMesh.from_legacy(
+        o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(true_mesh.vertices),
+                                  o3d.utility.Vector3iVector(true_mesh.faces))))
+    tiles = {}
+    for f in merged_files:
+        a = np.load(f, mmap_mode="r")
+        if len(a) == 0:
+            continue
+        key = (int(np.floor(a["x"][0] / TILE_M)), int(np.floor(a["y"][0] / TILE_M)))
+        tiles[key] = f
+    best = np.full(len(samples), np.inf)
+    sq_sum, n_rms, n_total, n_stray = 0.0, 0, 0, 0
+    sx = np.floor(samples[:, 0] / TILE_M).astype(int)
+    sy = np.floor(samples[:, 1] / TILE_M).astype(int)
+    for (tx, ty), f in tiles.items():
+        a = np.load(f)
+        xyz = np.stack([a["x"], a["y"], a["z"]], 1).astype(np.float64)
+        d = scene.compute_distance(o3d.core.Tensor(xyz.astype(np.float32))).numpy()
+        n_total += len(xyz)
+        good = d <= 0.100
+        n_stray += int((~good).sum())
+        sq_sum += float((d[good] ** 2).sum())
+        n_rms += int(good.sum())
+        pts = xyz[good]
+        if len(pts) == 0:
+            continue
+        # Samples in this tile or within 10 cm of it can be covered by these points.
+        sel = np.flatnonzero((samples[:, 0] > tx * TILE_M - 0.1) & (samples[:, 0] < (tx + 1) * TILE_M + 0.1) &
+                             (samples[:, 1] > ty * TILE_M - 0.1) & (samples[:, 1] < (ty + 1) * TILE_M + 0.1))
+        if len(sel) == 0:
+            continue
+        dist, _ = cKDTree(pts).query(samples[sel], distance_upper_bound=0.100)
+        best[sel] = np.minimum(best[sel], dist)
+    out = {f"coverage_{mm}mm_pct": round(float(np.mean(best <= mm / 1000) * 100), 2) for mm in (3, 10, 100)}
+    out.update(rms_mm=round(float(np.sqrt(sq_sum / max(n_rms, 1)) * 1000), 2),
+               cloud_points=n_total, points_over_100mm=n_stray, surface_samples=n_samples,
+               object_area_m2=round(float(true_mesh.area), 1))
+    return out

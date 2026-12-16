@@ -1,65 +1,64 @@
-"""Virtual laser scanner: fires a grid of rays from a sensor pose and returns the hits.
+"""Virtual Leica RTC360.
 
-SIMULATOR ONLY. Like a real terrestrial scanner (e.g. Leica RTC360), it spins
-around and measures the distance to whatever each laser beam hits first.
+SIMULATOR ONLY. Given the scanner's TRUE pose, it fires laser beams on an
+angle grid and returns what a real scanner reports: points in the scanner's
+own frame, with realistic noise. It never tells anyone its true pose.
+
+Noise model (from the RTC360 datasheet accuracy figures, derated):
+  * range error  sigma = (1.0 mm + 10 ppm x range) x derate
+  * angle error  sigma = 18 arc-seconds x derate, on both angles
+These are the accuracy numbers, not the smaller "range noise" numbers, so the
+model is deliberately not best case (the brief asks for realistic tolerances).
 """
 import numpy as np
-import open3d as o3d
+
+from common.geometry import directions, apply
 
 
-def scan_directions(step_deg, az_range, el_range):
-    """Unit vectors for every beam of a scan, in the scanner's own frame.
+class RTC360:
+    """One scanner. 'inverted' means hung upside down: same maths, but the
+    60 degree blind cone points up at the hook instead of down at the floor."""
 
-    step_deg  : angle between neighbouring beams (smaller = denser points)
-    az_range  : (start, stop) degrees around the scanner, 0 = scanner's +X
-    el_range  : (low, high) degrees up/down, 0 = level, 90 = straight up
-    """
-    az = np.deg2rad(np.arange(az_range[0], az_range[1], step_deg))
-    el = np.deg2rad(np.arange(el_range[0], el_range[1] + 1e-9, step_deg))
-    A, E = np.meshgrid(az, el)
-    dirs = np.stack([np.cos(E) * np.cos(A), np.cos(E) * np.sin(A), np.sin(E)], axis=-1)
-    return dirs.reshape(-1, 3)
+    def __init__(self, world, model_cfg, mount, rng):
+        self.world = world
+        self.m = model_cfg
+        self.mount = mount
+        self.rng = rng
+        el = model_cfg["elevation_upright_deg"] if mount == "upright" else model_cfg["elevation_inverted_deg"]
+        self.el_limits = el
+        acc = model_cfg["accuracy"]
+        k = model_cfg["noise_derate_factor"]
+        self.sig_r0 = acc["range_accuracy_mm"] / 1000 * k
+        self.sig_rppm = acc["range_accuracy_ppm"] * 1e-6 * k
+        self.sig_ang = np.deg2rad(acc["angular_accuracy_arcsec"] / 3600) * k
 
-
-class VirtualScanner:
-    def __init__(self, simulator, cfg, seed=0):
-        self.sim = simulator
-        self.cfg = cfg["scanner"]
-        self.rng = np.random.default_rng(seed)
-
-    def scan(self, true_position, true_yaw_deg, step_deg, az_range, el_range=None):
-        """Scan from the TRUE pose and return hit points in the SCANNER'S OWN frame.
-
-        A real scanner does not know where it is in the hangar; it only reports
-        points relative to itself. So we do the same here.
-        """
-        if el_range is None:
-            el_range = (self.cfg["elevation_min_deg"], self.cfg["elevation_max_deg"])
-        dirs_local = scan_directions(step_deg, az_range, el_range)
-
-        # Turn the local beam directions into hangar directions using the true yaw.
-        yaw = np.deg2rad(true_yaw_deg)
-        R = np.array([[np.cos(yaw), -np.sin(yaw), 0],
-                      [np.sin(yaw), np.cos(yaw), 0],
-                      [0, 0, 1]])
-        dirs_world = dirs_local @ R.T
-
-        origin = np.asarray(true_position, float)
-        # Cast in chunks to keep memory modest.
-        kept_t, kept_dirs = [], []
-        chunk = 4_000_000
-        for i in range(0, len(dirs_world), chunk):
-            d_world = dirs_world[i:i + chunk]
-            rays = np.hstack([np.tile(origin, (len(d_world), 1)), d_world]).astype(np.float32)
-            t = self.sim.scene.cast_rays(o3d.core.Tensor(rays))["t_hit"].numpy()
-            # Keep only beams that hit something within the scanner's working range.
-            ok = np.isfinite(t) & (t >= self.cfg["min_range_m"]) & (t <= self.cfg["max_range_m"])
-            kept_t.append(t[ok])
-            kept_dirs.append(dirs_local[i:i + chunk][ok])
-        t = np.concatenate(kept_t)
-        dirs_local = np.concatenate(kept_dirs)
-
-        # Range noise: the measured distance is a little long or short.
-        noise = self.rng.normal(0.0, self.cfg["range_noise_mm"] / 1000.0, size=len(t))
-        points_local = dirs_local * (t + noise)[:, None]
-        return points_local
+    def scan_window(self, T_true, step_deg, az_range, el_range, max_chunk=3_000_000):
+        """Yield point chunks (scanner frame, float32) for one angle window."""
+        el_lo = max(el_range[0], self.el_limits[0])
+        el_hi = min(el_range[1], self.el_limits[1])
+        if el_hi <= el_lo:
+            return
+        az = np.arange(az_range[0], az_range[1], step_deg)
+        el = np.arange(el_lo, el_hi + 1e-9, step_deg)
+        if len(az) == 0 or len(el) == 0:
+            return
+        rows_per_chunk = max(1, max_chunk // len(el))
+        R, t = T_true[:3, :3], T_true[:3, 3]
+        rmin, rmax = self.m["range_m"]
+        for i in range(0, len(az), rows_per_chunk):
+            A, E = np.meshgrid(az[i:i + rows_per_chunk], el, indexing="ij")
+            d_local = directions(A.ravel(), E.ravel())
+            d_world = d_local @ R.T
+            rays = np.hstack([np.broadcast_to(t, d_world.shape), d_world])
+            rng_true = self.world.cast(rays)
+            ok = np.isfinite(rng_true) & (rng_true >= rmin) & (rng_true <= rmax)
+            if not ok.any():
+                continue
+            r = rng_true[ok]
+            n = len(r)
+            # Noisy measurement: perturb range and both angles.
+            r = r + self.rng.normal(0, 1, n) * (self.sig_r0 + self.sig_rppm * r)
+            a_noisy = np.deg2rad(A.ravel()[ok]) + self.rng.normal(0, self.sig_ang, n)
+            e_noisy = np.deg2rad(E.ravel()[ok]) + self.rng.normal(0, self.sig_ang, n)
+            d = np.stack([np.cos(e_noisy) * np.cos(a_noisy), np.cos(e_noisy) * np.sin(a_noisy), np.sin(e_noisy)], -1)
+            yield (d * r[:, None]).astype(np.float32)
