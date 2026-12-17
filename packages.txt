@@ -1,0 +1,4 @@
+libgl1
+libegl1
+libgomp1
+libx11-6

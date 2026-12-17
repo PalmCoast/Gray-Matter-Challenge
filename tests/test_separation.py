@@ -36,7 +36,7 @@ def test_planner_and_common_never_import_sim_or_eval():
 
 
 ALLOWED_API = {"capture", "rays", "drive", "list_sensors", "battery_hours_left",
-               "set_localisation", "charge", "clock"}
+               "set_localisation", "charge", "clock", "move_crane"}
 
 
 def test_planner_only_uses_the_hardware_part_of_the_api():

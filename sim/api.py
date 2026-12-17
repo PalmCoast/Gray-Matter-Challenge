@@ -20,19 +20,23 @@ class ScanAPI:
         self.cfg = cfg
         self.rng = np.random.default_rng(seed + 1000)
         self.collisions = []            # Rule 17: every collision is recorded here
+        self.checks = {"robot_vs_hangar": 0, "robot_vs_object": 0, "robot_vs_robot": 0,
+                       "crane_vs_object": 0, "crane_vs_hangar": 0, "fixed_vs_object": 0}
         self.captures = {}              # capture id -> details (true pose kept here only)
         self.clock = {}                 # seconds used by each agent (scanner or robot)
         self.timeline = {}              # robot id -> list of (t0, t1, xy0, xy1) for robot-robot checks
         self.battery = {}               # robot id -> hours of run time left
         self.scanner_on_h = {}          # scanner id -> hours its battery has been used
         self.sensors = {}
+        self.trace = []                 # what really happened (true positions), for the replay viewer only
         self._setup_sensors()
 
     # ------------------------------------------------------------------ setup
     def _setup_sensors(self):
         cfg = self.cfg
+        lay = cfg["layouts"][cfg.get("active_layout", "full11")]
         f = cfg["fixed_scanners"]
-        for u in f["units"]:
+        for u in [u for u in f["units"] if u["id"] in lay["fixed"]]:
             nominal = make_pose(np.eye(3), np.array(u["xyz"], float))
             err = f["install_error_sigma"]
             true = make_pose(rot_xyz(*self.rng.normal(0, err["angle_deg"], 3)),
@@ -42,11 +46,12 @@ class ScanAPI:
             self.clock[u["id"]] = 0.0
             self.scanner_on_h[u["id"]] = 0.0
             # Collision check: is the scanner body inside or touching the object?
+            self.checks["fixed_vs_object"] += 1
             d = self.world.dist_to_object(true[:3, 3][None])[0]
             if d < cfg["scanner_models"][u["model"]]["body_radius_m"]:
                 self._log_collision(u["id"], "object", true[:3, 3], 0.0, "fixed scanner overlaps the object")
         m = cfg["mobile_scanners"]
-        for u in m["units"]:
+        for u in [u for u in m["units"] if u["id"] in lay["mobile"]]:
             x, y, yaw = u["dock_xy_yaw"]
             z = u["scanner_height_m"]
             believed = make_pose(rot_z(yaw), [x, y, z])
@@ -59,6 +64,15 @@ class ScanAPI:
             self.battery[u["id"]] = cfg["platform_models"][u["platform"]]["battery"]["run_time_h"]
             self.scanner_on_h[u["id"]] = 0.0
             self._check_robot_pose(u["id"], true, 0.0)
+        c = cfg.get("crane_scanner")
+        for u in [u for u in (c["units"] if c else []) if u["id"] in lay.get("crane", [])]:
+            x, y = u["park_xy"]
+            nominal = make_pose(np.eye(3), [x, y, u["z"]])
+            self.sensors[u["id"]] = dict(kind="crane", model=u["model"], mount=u["mount"], nominal=nominal,
+                                         true=self._crane_arrival(nominal), believed=nominal, z=u["z"])
+            self.clock[u["id"]] = 0.0
+            self.scanner_on_h[u["id"]] = 0.0
+            self._check_crane_xy(u["id"], np.array([x, y], float), 0.0)
 
     def _arrival_pose(self, believed, platform):
         """Where the robot REALLY stops when it thinks it is at 'believed'."""
@@ -86,14 +100,18 @@ class ScanAPI:
         model = self.cfg["scanner_models"][s["model"]]
         rs = model["resolution_settings"][setting]
         t0 = self.clock[sensor_id] if start_time is None else max(self.clock[sensor_id], start_time)
-        self.clock[sensor_id] = t0 + rs["scan_seconds"]
-        self.scanner_on_h[sensor_id] += rs["scan_seconds"] / 3600
+        secs = rs["scan_seconds"] + (model["hdr_imaging_seconds"] if model.get("hdr_imaging") else 0)
+        self.clock[sensor_id] = t0 + secs
+        self.scanner_on_h[sensor_id] += secs / 3600
         if s["kind"] == "mobile":
-            self.battery[sensor_id] -= rs["scan_seconds"] / 3600
+            self.battery[sensor_id] -= secs / 3600
         cid = len(self.captures)
+        self.trace.append(dict(agent=sensor_id, kind="scan", setting=setting, t0=round(t0, 1),
+                               t1=round(self.clock[sensor_id], 1), xyz=[round(float(v), 3) for v in s["true"][:3, 3]]))
         self.captures[cid] = dict(sensor=sensor_id, setting=setting, step=rs["step_deg"],
                                   true=s["true"].copy(), t_start=t0, t_end=self.clock[sensor_id],
-                                  scanner=RTC360(self.world, model, s["mount"], np.random.default_rng(self.rng.integers(1 << 31))))
+                                  scanner=RTC360(self.world, model, s["mount"], np.random.default_rng(self.rng.integers(1 << 31)),
+                                                 max_range=rs.get("max_range_m")))
         return cid
 
     def rays(self, capture_id, step_deg, az_range, el_range):
@@ -156,6 +174,10 @@ class ScanAPI:
         final_turn = abs((final_yaw_deg - heading + 180) % 360 - 180)
         t += final_turn / p["turn_rate_deg_s"] + p["settle_s"]
         self.battery[robot_id] -= (t - self.clock[robot_id]) / 3600
+        self.trace.append(dict(agent=robot_id, kind="drive", t0=round(self.clock[robot_id], 1), t1=round(t, 1),
+                               path=[[round(float(a), 2), round(float(b), 2)] for a, b in
+                                     [start_true] + [w + err0 + (err1 - err0) * (i + 1) / len(waypoints_xy)
+                                                     for i, w in enumerate(np.array(waypoints_xy, float))]]))
         self.clock[robot_id] = t
         s["true"] = new_true
         s["believed"] = believed_goal
@@ -167,13 +189,59 @@ class ScanAPI:
         self.sensors[robot_id]["believed"] = T_est.copy()
 
     def charge(self, robot_id):
-        """Robot sits on its charger until full (MiR250 charge ratio 1:16)."""
+        """Robot sits on its dock charger until full (MiR250 charge ratio 1:16). Only works at the dock."""
         s = self.sensors[robot_id]
+        if np.linalg.norm(s["true"][:2, 3] - s["nominal"][:2, 3]) > 1.0:
+            raise ValueError(robot_id + " must be on its dock to charge")
         p = self.cfg["platform_models"][s["platform"]]["battery"]
         used = p["run_time_h"] - self.battery[robot_id]
+        t0 = self.clock[robot_id]
         self.clock[robot_id] += used / p["charge_ratio"] * 3600
         self.battery[robot_id] = p["run_time_h"]
+        self.trace.append(dict(agent=robot_id, kind="charge", t0=round(t0, 1), t1=round(self.clock[robot_id], 1),
+                               xyz=[round(float(v), 3) for v in s["true"][:3, 3]]))
         return used / p["charge_ratio"] * 3600
+
+    def move_crane(self, crane_id, x, y, start_time=None):
+        """Move the crane scanner over floor point (x, y). Bridge (x) and trolley (y)
+        move at the same time. Returns the pose the crane encoders report."""
+        s = self.sensors[crane_id]
+        c = self.cfg["crane_scanner"]
+        x = float(np.clip(x, *c["bridge_x_range_m"]))
+        y = float(np.clip(y, *c["trolley_y_range_m"]))
+        t = self.clock[crane_id] if start_time is None else max(self.clock[crane_id], start_time)
+        a = s["believed"][:2, 3]
+        b = np.array([x, y])
+        dt = max(self._trapezoid_time(abs(b[0] - a[0]), c["bridge_speed_m_s"], c["acceleration_m_s2"]),
+                 self._trapezoid_time(abs(b[1] - a[1]), c["trolley_speed_m_s"], c["acceleration_m_s2"]))
+        n = max(2, int(np.linalg.norm(b - a) / 0.25) + 1)
+        for k in range(n):
+            f = k / (n - 1)
+            self._check_crane_xy(crane_id, a + f * (b - a), t + f * dt)
+        believed = make_pose(np.eye(3), [x, y, s["z"]])
+        s["true"] = self._crane_arrival(believed)
+        s["believed"] = believed
+        t1 = t + dt + c["settle_s"]
+        self.trace.append(dict(agent=crane_id, kind="crane_move", t0=round(t, 1), t1=round(t1, 1),
+                               path=[[round(float(a[0]), 2), round(float(a[1]), 2)], [round(x, 2), round(y, 2)]]))
+        self.clock[crane_id] = t1
+        return believed.copy()
+
+    def _crane_arrival(self, believed):
+        e = self.cfg["crane_scanner"]["position_error_sigma"]
+        R = rot_xyz(*self.rng.normal(0, e["angle_deg"], 3))
+        t = believed[:3, 3] + np.r_[self.rng.normal(0, e["xy_m"], 2), 0.0]
+        return make_pose(R, t)
+
+    def _check_crane_xy(self, crane_id, xy, t):
+        c = self.cfg["crane_scanner"]
+        p = np.array([[xy[0], xy[1], self.sensors[crane_id]["z"]]])
+        self.checks["crane_vs_object"] += 1
+        self.checks["crane_vs_hangar"] += 1
+        if self.world.dist_to_object(p)[0] < c["body_clearance_m"]:
+            self._log_collision(crane_id, "object", p[0], t, "crane scanner touched the object")
+        if self.world.dist_to_hangar(p)[0] < 0.05:
+            self._log_collision(crane_id, "hangar", p[0], t, "crane scanner touched the hangar")
 
     @staticmethod
     def _trapezoid_time(L, v, a):
@@ -200,6 +268,9 @@ class ScanAPI:
 
     def _check_robot_xy(self, robot_id, xy, heading, t):
         pts = self._robot_body_points(robot_id, np.asarray(xy, float), heading)
+        self.checks["robot_vs_object"] += 1
+        self.checks["robot_vs_hangar"] += 1
+        self.checks["robot_vs_robot"] += len(self.timeline) - 1
         if self.world.dist_to_object(pts).min() < 0.02:
             self._log_collision(robot_id, "object", np.r_[xy, 0.0], t, "robot body touched the object")
         if self.world.dist_to_hangar(pts[pts[:, 2] > 0.04]).min() < 0.02:

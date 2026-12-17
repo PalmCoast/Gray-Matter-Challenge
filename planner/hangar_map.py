@@ -7,6 +7,8 @@ Used for three things:
 """
 import numpy as np
 import open3d as o3d
+
+from common.o3dutil import add_mesh
 from scipy.spatial import cKDTree
 
 from common.targets import sphere_centres
@@ -16,7 +18,7 @@ class HangarMap:
     def __init__(self, hangar_stl, cfg):
         mesh = o3d.io.read_triangle_mesh(hangar_stl)
         self.scene = o3d.t.geometry.RaycastingScene()
-        self.scene.add_triangles(o3d.t.geometry.TriangleMesh.from_legacy(mesh))
+        add_mesh(self.scene, np.asarray(mesh.vertices), np.asarray(mesh.triangles))
         # Reference cloud for ICP: points spread over every hangar surface,
         # thinned to one per 20 cm, with surface directions (normals).
         o3d.utility.random.seed(3)

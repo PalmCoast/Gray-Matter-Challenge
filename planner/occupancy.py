@@ -49,14 +49,16 @@ class FloorMap:
         k = int(r / self.cell)
         self.seen_floor[max(0, i - k):i + k + 1, max(0, j - k):j + k + 1] = True
 
-    def safe_mask(self, robot_top, clearance, extra_blocked=()):
+    def safe_mask(self, robot_top, clearance, extra_blocked=(), require_seen=True):
+        """Cells a robot may drive through. require_seen=False also allows floor no
+        laser has seen yet (used only as a fallback, with extra clearance)."""
         blocked = self.low_obj_z < robot_top + 0.3
         k = int(np.ceil(clearance / self.cell))
         yy, xx = np.mgrid[-k:k + 1, -k:k + 1]
         disc = (xx ** 2 + yy ** 2) <= k * k
         blocked = ndimage.binary_dilation(blocked, structure=disc)
         # Floor returns are sparse far away; close small gaps between them.
-        floor = ndimage.binary_closing(self.seen_floor, structure=np.ones((3, 3)))
+        floor = ndimage.binary_closing(self.seen_floor, structure=np.ones((3, 3))) if require_seen else True
         safe = floor & ~blocked & self.inside
         for xy, r in extra_blocked:          # e.g. the other robot
             i, j = self.idx(np.asarray(xy))

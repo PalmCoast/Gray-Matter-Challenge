@@ -1,7 +1,8 @@
-numpy>=1.26
-scipy>=1.11
+# Pinned for the Hugging Face Gradio Space (free CPU basic, Python 3.12, Debian/glibc >= 2.35).
+# All of these have manylinux x86_64 wheels for CPython 3.12 - nothing compiles at install time.
+numpy==2.5.5
+scipy==1.18.1
 open3d==0.20.0
-trimesh>=4.0
-pyyaml>=6.0
-gradio>=4.40
-pytest>=8.0
+trimesh==5.2.5
+PyYAML==6.0.5
+gradio==6.33.1

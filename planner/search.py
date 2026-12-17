@@ -29,7 +29,7 @@ def extent(model):
     return pts.min(0), pts.max(0)
 
 
-def candidate_stations(model, floor, cfg, robot_top):
+def candidate_stations(model, floor, cfg, robot_top, spacing_scale=1.0):
     """Possible robot stops, spaced to suit the object's size.
 
     Small part -> stops about 1 m apart, close in.
@@ -37,11 +37,19 @@ def candidate_stations(model, floor, cfg, robot_top):
     """
     lo, hi = extent(model)
     E = float(max(hi[0] - lo[0], hi[1] - lo[1]))
-    spacing = float(np.clip(0.15 * E, 0.8, 6.0))
+    spacing = float(np.clip(0.15 * E * spacing_scale, 0.8, 6.0))
     standoff = float(np.clip(0.3 * E, 1.5, 6.0))
     xs = np.arange(lo[0] - standoff, hi[0] + standoff + 1e-6, spacing)
     ys = np.arange(lo[1] - standoff, hi[1] + standoff + 1e-6, spacing)
     C = np.array([(x, y) for x in xs for y in ys])
+    # Plus rings of stops around the object at 1x, 1.6x and 2.5x the standoff,
+    # 16 directions each. In a corner or against a wall most close grid stops
+    # are blocked; the rings still offer views from the open sides.
+    ctr = (lo[:2] + hi[:2]) / 2
+    half = max(hi[0] - lo[0], hi[1] - lo[1]) / 2
+    ang = np.linspace(0, 2 * np.pi, 16, endpoint=False)
+    rings = [ctr + (half + standoff * f) * np.stack([np.cos(ang), np.sin(ang)], 1) for f in (1.0, 1.6, 2.5)]
+    C = np.vstack([C] + rings)
     inside = floor.inside[floor.idx(C)]
     C = C[inside]
     # Keep only stops that are clear of every sensed object point low enough to hit the robot.
@@ -99,3 +107,114 @@ def is_under_object(model, xy, robot_top):
     P = np.asarray(model.points)
     near = np.linalg.norm(P[:, :2] - xy, axis=1) < 3.0
     return bool((P[near, 2] > robot_top).any())
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: density-driven view selection (used for robots AND the crane).
+# ---------------------------------------------------------------------------
+def predicted_density(stations, P, N, step_deg, mount, view_range):
+    """For each station, roughly how many points per m2 one high-res scan
+    would put on each object face, ignoring occlusion.
+
+    One beam covers about (range x step)^2 / cos(incidence) square metres,
+    so density = cos(incidence) / (range x step)^2. Returns a list of
+    (density (n,), side (n,)) per station, side 0 = +normal face, 1 = -normal face.
+    """
+    step = np.deg2rad(step_deg)
+    out = []
+    sin60 = np.sin(np.deg2rad(60))
+    for s in stations:
+        v = s - P
+        d = np.maximum(np.linalg.norm(v, axis=1), 1e-6)
+        cosang = np.einsum("ij,ij->i", v, N) / d
+        up = v[:, 2] / d                      # > 0 when the point is below the scanner
+        el_ok = up < sin60 if mount == "upright" else -up < sin60   # stay out of the blind cone
+        ok = (d > 1.0) & (d < view_range) & (np.abs(cosang) > 0.17) & el_ok
+        dens = np.where(ok, np.abs(cosang) / (d * step) ** 2, 0.0).astype(np.float32)
+        out.append((dens, (cosang < 0).astype(np.int8)))
+    return out
+
+
+def choose_views(stations, P, N, acc, step_deg, mount, view_range, target, max_n, min_gain_frac=0.002):
+    """Greedy next-best-view on the faces that are still THIN.
+
+    acc[p, side] is how 'done' each face is (measured density / target, capped
+    at 1). A station's gain is the extra 'doneness' it would add. We pick the
+    best station, add its predicted density, and repeat. acc is updated in place.
+    """
+    if len(stations) == 0 or len(P) == 0 or max_n <= 0:
+        return []
+    pred = predicted_density(stations, P, N, step_deg, mount, view_range)
+    idx = np.arange(len(P))
+    chosen = []
+    floor_gain = min_gain_frac * len(P)
+    for _ in range(max_n):
+        best, best_gain = -1, floor_gain
+        for k, (dens, side) in enumerate(pred):
+            if k in chosen:
+                continue
+            g = np.minimum(dens / target, 1 - acc[idx, side]).sum()
+            if g > best_gain:
+                best, best_gain = k, g
+        if best < 0:
+            break
+        dens, side = pred[best]
+        acc[idx, side] = np.minimum(1, acc[idx, side] + dens / target)
+        chosen.append(best)
+    return [stations[k] for k in chosen]
+
+
+def crane_candidates(P, cfg):
+    """Grid of crane stops over the object, spacing scaled to its size, skipping
+    stops where the object reaches too close below the scanner (e.g. a tall tail)."""
+    c = cfg["crane_scanner"]
+    z = c["units"][0]["z"]
+    lo, hi = P.min(0), P.max(0)
+    size = float(np.max(hi[:2] - lo[:2]))
+    spacing = float(np.clip(0.12 * size, 1.0, 8.0))
+    xs = np.arange(lo[0] - spacing / 2, hi[0] + spacing / 2 + 1e-6, spacing)
+    ys = np.arange(lo[1] - spacing / 2, hi[1] + spacing / 2 + 1e-6, spacing)
+    xs = np.clip(xs, *c["bridge_x_range_m"])
+    ys = np.clip(ys, *c["trolley_y_range_m"])
+    out = []
+    for x in np.unique(xs):
+        for y in np.unique(ys):
+            near = np.linalg.norm(P[:, :2] - [x, y], axis=1) < 2.0
+            if near.any() and P[near, 2].max() > z - 1.5:
+                continue                      # too close above the object: not allowed
+            out.append(np.array([x, y, z]))
+    return out, spacing
+
+
+def crane_path_clear(a, b, P, z, margin=1.5):
+    """True if the straight crane move a->b keeps 'margin' metres above the object sketch."""
+    n = max(2, int(np.linalg.norm(b[:2] - a[:2]) / 0.5) + 1)
+    for f in np.linspace(0, 1, n):
+        q = a[:2] + f * (b[:2] - a[:2])
+        near = np.linalg.norm(P[:, :2] - q, axis=1) < 1.5
+        if near.any() and P[near, 2].max() > z - margin:
+            return False
+    return True
+
+
+def add_missing_sides(chosen, C, centre, z, n_sectors=4):
+    """Make sure the object is seen from every side we can reach.
+
+    The far survey scans only sketch the faces they could see, so the
+    next-best-view score cannot value faces nobody has seen yet. Rule: split
+    the directions around the object into 4 quarters; any quarter with no
+    chosen stop gets the reachable candidate closest to the object."""
+    chosen = list(chosen)
+    if len(C) == 0:
+        return chosen
+    def sector(p):
+        a = np.arctan2(p[1] - centre[1], p[0] - centre[0])
+        return int(((a + np.pi) / (2 * np.pi) * n_sectors)) % n_sectors
+    have = {sector(c) for c in chosen}
+    d = np.linalg.norm(np.asarray(C)[:, :2] - centre[:2], axis=1)
+    for k in np.argsort(d):
+        sct = sector(C[k])
+        if sct not in have:
+            chosen.append(np.array([C[k][0], C[k][1], z]))
+            have.add(sct)
+    return chosen

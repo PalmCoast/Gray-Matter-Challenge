@@ -30,11 +30,16 @@ scanner_models:
     # Resolution settings on the scanner (datasheet: 3 / 6 / 12 mm at 10 m).
     # angle_step = point spacing at 10 m / 10 m, converted to degrees.
     resolution_settings:
-      high:   {spacing_mm_at_10m: 3,  step_deg: 0.0172, scan_seconds: 102}
-      medium: {spacing_mm_at_10m: 6,  step_deg: 0.0344, scan_seconds: 51}
-      low:    {spacing_mm_at_10m: 12, step_deg: 0.0688, scan_seconds: 26}
-    # scan_seconds: ASSUMPTION based on Leica's published "full dome under
-    # 2 minutes" figure; the per-setting times must be checked on the datasheet.
+      high:   {spacing_mm_at_10m: 3,  step_deg: 0.0172, scan_seconds: 102, max_range_m: 65.0}
+      medium: {spacing_mm_at_10m: 6,  step_deg: 0.0344, scan_seconds: 51,  max_range_m: 130.0}
+      low:    {spacing_mm_at_10m: 12, step_deg: 0.0688, scan_seconds: 26,  max_range_m: 130.0}
+    # scan_seconds: RTC360 user manual technical data (0:25 / 0:50 / 1:40 full dome)
+    # and BIM Learning Center (26 / 51 / 102 s) agree - no longer an assumption.
+    # max_range_m: the manual says the high-density (3 mm) setting reaches 65 m
+    # (low/medium 130 m). Our keep ranges (45 m fixed, 20 m mobile, see
+    # planning.keep_range_m) stay inside 65 m, so nothing we use is cut off.
+    hdr_imaging: false                    # HDR colour images add ~60 s per scan (manual). We do not use colour, so off.
+    hdr_imaging_seconds: 60
     accuracy:
       range_accuracy_mm: 1.0              # datasheet: 1.0 mm + 10 ppm
       range_accuracy_ppm: 10
@@ -45,9 +50,10 @@ scanner_models:
     # per-point noise, and multiply by a derating factor on top.
     noise_derate_factor: 1.25
     battery:
-      type: "2 x Leica GEB364 internal Li-ion"
-      run_time_h: 4.0                     # datasheet: typically up to 4 hours
-      charge_time_h: 3.0                  # ASSUMPTION - verify in GKL341 charger manual
+      type: "2 x Leica GEB461 Li-ion (current RTC360 equipment list v3.0.0; older documents say GEB361/GEB364)"
+      spare: "GEB461"
+      run_time_h: 4.0                     # datasheet: typically up to 4 hours on 2 batteries
+      charge_time_h: 4.0                  # RTC360 manual: GKL341 charges 1-2 batteries in about 4 h (3-4 in about 8 h)
     body_radius_m: 0.20                   # RTC360 is 120 x 240 x 230 mm; 0.2 m keeps a margin
 
 # -----------------------------------------------------------------------------
@@ -60,7 +66,7 @@ platform_models:
     footprint_m: {length: 0.80, width: 0.58, height: 0.30}   # datasheet
     max_speed_m_s: 2.0                    # datasheet
     cruise_speed_m_s: 1.2                 # our choice: slower than max near an aircraft
-    acceleration_m_s2: 0.5                # ASSUMPTION - MiR does not publish this
+    acceleration_m_s2: 0.3                # MiR250 spec v2.81 (2024-06-28): acceleration limit at maximum payload
     turn_rate_deg_s: 60                   # ASSUMPTION
     settle_s: 3                           # wait for the robot to stop rocking before a scan
     # Datasheet "moving to position" accuracy: +/-60 mm x, +/-85 mm y, +/-4 deg.
@@ -92,8 +98,60 @@ fixed_scanners:
     - {id: C6_S,  model: RTC360, mount: upright, xyz: [  0.0, -34.1, 7.45]}
     - {id: C6_W,  model: RTC360, mount: upright, xyz: [-38.1,   0.0, 7.45]}
     - {id: C6_E,  model: RTC360, mount: upright, xyz: [ 38.1,   0.0, 7.45]}
-    # Hung upside-down under the parked crane hook (hook bottom is at 19.5 m)
-    - {id: HOOK,  model: RTC360, mount: inverted, xyz: [-12.0, 6.0, 19.0]}
+
+# -----------------------------------------------------------------------------
+# Scanner on the overhead crane (phase 2). An RTC360 hangs upside-down on a
+# rigid bracket under the crane trolley. The bridge travels along x on the
+# runways and the trolley along y on the bridge, so the scanner can be put over
+# any point of the floor at 19 m. It is the only sensor that can look straight
+# down on wing and fuselage tops from close range (13 m over a 787 wing).
+# Phase 1 used it parked at the hook position only.
+# -----------------------------------------------------------------------------
+crane_scanner:
+  units:
+    - {id: CRANE, model: RTC360, mount: inverted, park_xy: [-12.0, 6.0], z: 19.0}
+  bridge_x_range_m: [-36.0, 36.0]         # runway length inside the walls, minus end stops
+  trolley_y_range_m: [-32.0, 32.0]        # bridge span minus trolley end stops
+  bridge_speed_m_s: 0.5                   # ASSUMPTION: Demag/Konecranes bridges run 5-40 m/min (variable speed)
+  trolley_speed_m_s: 0.33                 # ASSUMPTION: trolleys typically 5-20 m/min
+  acceleration_m_s2: 0.2                  # ASSUMPTION: soft-start inverter drive
+  settle_s: 15                            # ASSUMPTION: wait for bracket vibration to die down
+  position_error_sigma: {xy_m: 0.02, angle_deg: 0.1}   # where it really stops vs. encoder reading
+  body_clearance_m: 0.35                  # scanner + bracket radius for collision checks
+
+# -----------------------------------------------------------------------------
+# Scanner layouts (phase 2): which of the units above are actually bought and
+# installed. Picked with --layout (default: active_layout). Cost matters, so
+# the "lean" layouts use fewer RTC360s and give the robots more stops.
+# mode_overrides change the run mode's numbers for that layout only.
+# -----------------------------------------------------------------------------
+active_layout: lean7m
+default_mode: density                   # used by app.py and the README examples
+layouts:
+  full11:                                 # phase 1 design: 8 catwalk + crane + 2 robots = 11 RTC360
+    fixed: [C12_NW, C12_NE, C12_SW, C12_SE, C6_N, C6_S, C6_W, C6_E]
+    crane: [CRANE]
+    mobile: [AMR_A, AMR_B]
+  lean6:                                  # 3 catwalk + crane + 2 robots = 6 RTC360
+    fixed: [C12_NW, C12_SE, C6_N]
+    crane: [CRANE]
+    mobile: [AMR_A, AMR_B]
+    mode_overrides: {max_amr_stations: 32, density_extra_amr: 20}
+  lean7:                                  # 4 catwalk corners (12 m) + crane + 2 robots = 7 RTC360
+    fixed: [C12_NW, C12_NE, C12_SW, C12_SE]
+    crane: [CRANE]
+    mobile: [AMR_A, AMR_B]
+    mode_overrides: {max_amr_stations: 28, density_extra_amr: 16}
+  lean7m:                                 # 4 mid-wall units (6 m) + crane + 2 robots = 7 RTC360
+    fixed: [C6_N, C6_S, C6_W, C6_E]
+    crane: [CRANE]
+    mobile: [AMR_A, AMR_B]
+    mode_overrides: {max_amr_stations: 28, density_extra_amr: 16}
+  lean5:                                  # 2 catwalk corners + crane + 2 robots = 5 RTC360
+    fixed: [C12_NW, C12_SE]
+    crane: [CRANE]
+    mobile: [AMR_A, AMR_B]
+    mode_overrides: {max_amr_stations: 36, density_extra_amr: 24}
 
 mobile_scanners:
   # Docks are in the two south corners (the NE corner has the stair tower).
@@ -128,28 +186,76 @@ targets:
 # reads every beam at the real high-resolution setting (slow, much bigger PLY).
 # -----------------------------------------------------------------------------
 modes:
+  # Phase 1 modes, kept for comparison (one rectangle of beams per scan, crane parked).
   practice:
     survey_setting: low
     fine_setting: high
+    beam_reader: window
     max_object_rays_per_capture: 6000000  # beam budget per capture (computer limit, not hardware)
     registration_step_deg: 0.25           # sparse beams used for the first hangar ICP
     max_amr_stations: 24
-    merge_voxel_m: 0.0015                 # 1.5 mm: well under the 3 mm scoring tolerance
+    merge_voxel_m: 0.0015
+    merge_method: first
   full:
     survey_setting: low
     fine_setting: high
+    beam_reader: window
     max_object_rays_per_capture: 60000000
     registration_step_deg: 0.15
     max_amr_stations: 60
     merge_voxel_m: 0.0010
+    merge_method: first
+  # Phase 2 options benchmarked in docs/decision_log.md
+  tiles:                                  # only beams that point at the object, native density
+    survey_setting: low
+    fine_setting: high
+    beam_reader: tiles
+    max_object_rays_per_capture: 40000000
+    registration_step_deg: 0.25
+    max_amr_stations: 24
+    target_density_pts_m2: 60000
+    merge_voxel_m: 0.0025                 # sweep: 2.5 mm loses 0.15 points of 3 mm coverage vs 1.5 mm, 37 % fewer points
+    merge_method: mean
+  crane:                                  # + crane scanner moves over the object (tops)
+    survey_setting: low
+    fine_setting: high
+    beam_reader: tiles
+    max_object_rays_per_capture: 40000000
+    registration_step_deg: 0.25
+    max_amr_stations: 24
+    crane_stops: 12
+    target_density_pts_m2: 60000
+    merge_voxel_m: 0.0015
+    merge_method: mean
+  density:                                # + one round of extra scans where the cloud is thin
+    survey_setting: low
+    fine_setting: high
+    beam_reader: tiles
+    max_object_rays_per_capture: 8000000  # pass 1: whole object, a bit coarser than native
+    registration_step_deg: 0.25
+    max_amr_stations: 20
+    crane_stops: 10
+    density_rounds: 1
+    density_extra_crane: 6
+    density_extra_amr: 10
+    density_rays_per_capture: 40000000    # round 2 reads only thin patches, at native step
+    target_density_pts_m2: 60000
+    merge_voxel_m: 0.0025
+    merge_method: mean
   test:                                   # tiny settings for the automated tests
     survey_setting: low
     survey_read_step_deg: 0.2             # read only every few beams of the survey
     fine_setting: medium
+    beam_reader: tiles
     max_object_rays_per_capture: 300000
     registration_step_deg: 0.5
     max_amr_stations: 2
+    crane_stops: 1
+    density_rounds: 1
+    density_extra_crane: 1
+    density_extra_amr: 1
     merge_voxel_m: 0.003
+    merge_method: mean
 
 planning:
   keep_range_m: {fixed: 45.0, mobile: 20.0}   # drop far returns: they are noisy

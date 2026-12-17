@@ -1,4 +1,4 @@
-# Hugging Face Space (Docker SDK) or any container host.
+# OPTIONAL local alternative. The Hugging Face Space uses the Gradio SDK (README front matter), not this file.
 FROM python:3.12-slim
 RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libgomp1 && rm -rf /var/lib/apt/lists/*
 RUN useradd -m -u 1000 user

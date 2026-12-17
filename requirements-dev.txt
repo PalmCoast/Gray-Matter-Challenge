@@ -1,0 +1,3 @@
+-r requirements.txt
+pytest>=8.0
+manifold3d==4.0.0      # only for tools/ that build the stand-in test objects and the RTC360 model

@@ -25,14 +25,22 @@ def main(argv=None, log=print):
     ap = argparse.ArgumentParser()
     ap.add_argument("--object", required=True, help="object STL (simulator and scoring only)")
     ap.add_argument("--hangar", default=None, help="hangar STL (default from config)")
-    ap.add_argument("--mode", default="practice", choices=["practice", "full", "test"])
-    ap.add_argument("--placement", default="as_is", choices=["as_is", "random"])
+    ap.add_argument("--mode", default=load_config().get("default_mode", "density"), choices=sorted(load_config()["modes"].keys()))
+    ap.add_argument("--placement", default="as_is", help="as_is | random | at:x,y[,yaw[,roll,pitch]]")
+    ap.add_argument("--scale", type=float, default=1.0, help="scale the object (simulator only, for test parts)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", default=os.path.join(ROOT, "out"))
+    ap.add_argument("--layout", default=None, help="scanner layout from config (default: active_layout)")
     ap.add_argument("--no-score", action="store_true")
+    ap.add_argument("--no-zip", action="store_true", help="skip writing scan.zip")
+    ap.add_argument("--keep-raw", action="store_true", help="keep raw tiles (for tools/voxel_sweep.py)")
     a = ap.parse_args(argv)
 
     cfg = load_config()
+    if a.layout:
+        cfg["active_layout"] = a.layout
+    lay = cfg["layouts"][cfg["active_layout"]]
+    cfg["modes"][a.mode].update(lay.get("mode_overrides", {}) if a.mode != "test" else {})
     hangar = a.hangar or repo_path(cfg["hangar_stl"])
     os.makedirs(a.out, exist_ok=True)
     t0 = time.time()
@@ -40,15 +48,30 @@ def main(argv=None, log=print):
     # ---- simulator side (knows the object) ----
     from sim.world import SimWorld
     from sim.api import ScanAPI
-    world = SimWorld(hangar, a.object, cfg, placement=a.placement, seed=a.seed)
+    obj_path = a.object
+    if a.scale != 1.0:                       # simulator-side test helper: a smaller copy of the part
+        import trimesh
+        m = trimesh.load(a.object)
+        m.apply_scale(a.scale)
+        obj_path = os.path.join(a.out, "scaled_object.stl")
+        m.export(obj_path)
+    world = SimWorld(hangar, obj_path, cfg, placement=a.placement, seed=a.seed)
+    gap = world.clearance_to_hangar()
+    if gap < 0.3:
+        raise ValueError("object placement is %.2f m from hangar structure (needs >= 0.3 m)" % gap)
     api = ScanAPI(world, cfg, seed=a.seed)
 
     # ---- autonomy side (hangar STL + API only) ----
     from planner.pipeline import Planner
+    if a.keep_raw:
+        cfg["modes"][a.mode]["keep_raw"] = True
     planner = Planner(hangar, cfg, a.mode, api, os.path.join(a.out, "work"), log=log)
     result = planner.run()
     ply = os.path.join(a.out, "scan.ply")
-    n_pts = planner.store.write_ply(result["merged_files"], ply, planner.sensor_names)
+    n_pts = planner.store.write_ply(result["merged_files"], ply)
+    ply_mb = os.path.getsize(ply) / 1e6
+    zip_mb = None if a.no_zip else planner.store.zip_file(ply, os.path.join(a.out, "scan.zip")) / 1e6
+    t_planner = time.time() - t0
 
     # ---- evaluation only (after the planner is done) ----
     pose_rows = []
@@ -61,19 +84,32 @@ def main(argv=None, log=print):
     scores = {} if a.no_score else __import__("eval.score", fromlist=["score"]).score(api.eval_true_object(), result["merged_files"])
 
     clocks = {k: round(v, 1) for k, v in api.clock.items()}
+    tlo, thi = api.eval_true_object().bounds
+    dlo, dhi = np.array(result["extent"][0]), np.array(result["extent"][1])
+    found = bool(np.all(dlo <= thi + 0.2) and np.all(dhi >= tlo - 0.2))     # detected box overlaps the true one
     summary = dict(
-        object=os.path.basename(a.object), mode=a.mode, placement=a.placement, seed=a.seed,
+        object=os.path.basename(a.object), mode=a.mode, layout=cfg["active_layout"],
+        rtc360_count=len(lay["fixed"]) + len(lay.get("crane", [])) + len(lay["mobile"]), placement=a.placement, seed=a.seed,
         output_points=int(n_pts), raw_object_points=int(result["raw_points"]),
+        ply_mb=round(ply_mb, 1), zip_mb=None if zip_mb is None else round(zip_mb, 1),
+        merge=dict(voxel_mm=cfg["modes"][a.mode]["merge_voxel_m"] * 1000,
+                   method=cfg["modes"][a.mode].get("merge_method", "first")),
         simulated_time_to_full_scan_min=round(result["sim_time_s"] / 60, 1),
-        computer_time_s=round(time.time() - t0, 1),
+        computer_time_s=round(t_planner, 1),
+        computer_time_with_scoring_s=round(time.time() - t0, 1), cpu_count=os.cpu_count(),
         robot_stops=result["stations"], size_info=result["size_info"],
+        search_found_object_eval_only=found, clearance_to_hangar_m=round(gap, 2),
+        detected_extent_m=[[round(float(v), 2) for v in dlo], [round(float(v), 2) for v in dhi]],
         pose_error_mm_eval_only=dict(mean=round(float(errs.mean()), 2), max=round(float(errs.max()), 2),
                                      p90=round(float(np.percentile(errs, 90)), 2)),
         scores_eval_only=scores, collisions=len(api.collisions))
-    log_doc = dict(summary=summary, collisions=api.collisions, events=result["events"],
+    log_doc = dict(summary=summary, collisions=api.collisions, collision_checks=api.checks, events=result["events"],
                    agent_clocks_s=clocks, battery_hours_left=api.battery,
                    scanner_battery_used_h={k: round(v, 3) for k, v in api.scanner_on_h.items()},
-                   poses_eval_only=pose_rows)
+                   poses_eval_only=pose_rows, trace_true_motion=api.trace,
+                   sensors={k: dict(kind=v["kind"], mount=v["mount"],
+                                    nominal=[round(float(x), 3) for x in v["nominal"][:3, 3]])
+                            for k, v in planner.sensors.items()})
     with open(os.path.join(a.out, "run_log.json"), "w", encoding="utf-8") as f:
         json.dump(log_doc, f, indent=2, default=float)
     log("")

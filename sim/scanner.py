@@ -19,13 +19,14 @@ class RTC360:
     """One scanner. 'inverted' means hung upside down: same maths, but the
     60 degree blind cone points up at the hook instead of down at the floor."""
 
-    def __init__(self, world, model_cfg, mount, rng):
+    def __init__(self, world, model_cfg, mount, rng, max_range=None):
         self.world = world
         self.m = model_cfg
         self.mount = mount
         self.rng = rng
         el = model_cfg["elevation_upright_deg"] if mount == "upright" else model_cfg["elevation_inverted_deg"]
         self.el_limits = el
+        self.max_range = min(model_cfg["range_m"][1], max_range or 1e9)   # e.g. 65 m at the 3 mm setting
         acc = model_cfg["accuracy"]
         k = model_cfg["noise_derate_factor"]
         self.sig_r0 = acc["range_accuracy_mm"] / 1000 * k
@@ -44,7 +45,7 @@ class RTC360:
             return
         rows_per_chunk = max(1, max_chunk // len(el))
         R, t = T_true[:3, :3], T_true[:3, 3]
-        rmin, rmax = self.m["range_m"]
+        rmin, rmax = self.m["range_m"][0], self.max_range
         for i in range(0, len(az), rows_per_chunk):
             A, E = np.meshgrid(az[i:i + rows_per_chunk], el, indexing="ij")
             d_local = directions(A.ravel(), E.ravel())

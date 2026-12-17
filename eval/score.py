@@ -14,6 +14,7 @@ import trimesh
 from scipy.spatial import cKDTree
 
 from planner.cloud_store import TILE_M
+from common.o3dutil import add_mesh
 
 
 def score(true_mesh, merged_files, n_samples=1_000_000, seed=1):
@@ -22,15 +23,13 @@ def score(true_mesh, merged_files, n_samples=1_000_000, seed=1):
     samples, _ = trimesh.sample.sample_surface(true_mesh, n_samples)
     np.random.set_state(rng_state)
     scene = o3d.t.geometry.RaycastingScene()
-    scene.add_triangles(o3d.t.geometry.TriangleMesh.from_legacy(
-        o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(true_mesh.vertices),
-                                  o3d.utility.Vector3iVector(true_mesh.faces))))
+    add_mesh(scene, true_mesh.vertices, true_mesh.faces)
     tiles = {}
     for f in merged_files:
         a = np.load(f, mmap_mode="r")
         if len(a) == 0:
             continue
-        key = (int(np.floor(a["x"][0] / TILE_M)), int(np.floor(a["y"][0] / TILE_M)))
+        key = (int(np.floor(a[0, 0] / TILE_M)), int(np.floor(a[0, 1] / TILE_M)))
         tiles[key] = f
     best = np.full(len(samples), np.inf)
     sq_sum, n_rms, n_total, n_stray = 0.0, 0, 0, 0
@@ -38,7 +37,7 @@ def score(true_mesh, merged_files, n_samples=1_000_000, seed=1):
     sy = np.floor(samples[:, 1] / TILE_M).astype(int)
     for (tx, ty), f in tiles.items():
         a = np.load(f)
-        xyz = np.stack([a["x"], a["y"], a["z"]], 1).astype(np.float64)
+        xyz = np.asarray(a, dtype=np.float64)
         d = scene.compute_distance(o3d.core.Tensor(xyz.astype(np.float32))).numpy()
         n_total += len(xyz)
         good = d <= 0.100

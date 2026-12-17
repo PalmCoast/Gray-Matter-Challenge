@@ -1,0 +1,86 @@
+# Phase 2 progress notes (box mirror /workspace/gmr-starter, bench outputs /workspace/gmr-bench)
+
+Status 2026-12-16 16:25 ET
+- DONE: crane scanner moves (sim/api.move_crane), object-tile beam reader, density tracker + density-driven NBV,
+  mean-voxel merge, xyz-only PLY + zip, layouts (full11/lean6/lean5) in config, BOM spec fixes in system.yaml,
+  dock charging, collision-check counters + true-motion trace, viewer (viewer/make_viewer.py, three.js),
+  MiR250 mesh (DFKI BSD-3) + own RTC360 model, mid-size stand-in (tools/make_midsize_standin.py),
+  Gradio app for ZeroGPU Space, Space live (PalmCoastAI/GrayMatter) after fixes: libegl1, STL via LFS,
+  open3d add_triangles from plain tensors.
+- Live small-part run through the Space (density mode, 40M budget version): 234 s end to end, 3 mm 74.5 %.
+- Bench 787 (box, 8 cores):
+  - phase-1 practice: 47.4 / 92.4 / 99.6 %, 25.1 min sim, 411 s, 1.1 GB PLY
+  - phase-1 full: stopped after 34 min computer, >715M raw points (impractical)
+  - tiles (native beams on object only, 24 robot stops, no crane): 77.06 / 98.79 / 99.67 %, 25.6 min sim,
+    1491 s computer (+266 s scoring), 453M pts, 5.4 GB PLY (zip 4.2 GB), peak RSS 2.8 GB
+- Bug found: density round marked 98 % thin (min over both faces counts the never-visible inner face). Fixing.
+- TODO: voxel sweep (running), density 787 full11 + lean5, mid-size, PC sync + commit, Space re-push, report.
+
+Update 17:05 ET
+- Voxel sweep on the tiles 787 cloud (mean merge): 1.5 mm 77.04 % / 453M pts / 5.44 GB (zip 4.21);
+  2.0 mm 76.99 % / 354M / 4.24 GB (3.32); 2.5 mm 76.89 % / 287M / 3.44 GB (2.71); 3.0 mm 76.59 % / 233M / 2.80 GB (2.22);
+  4.0 mm 75.69 % / 150M / 1.80 GB (1.44); 5.0 mm 72.19 % / 104M / 1.25 GB (1.01). 10 mm coverage 98.8 % at every size.
+- Config got corrupted by a bad edit (layouts block duplicated) and was repaired; tiles mode now merges at 2.5 mm.
+- density 787 run (crane 10 + 17 robot stops + density round) still writing/scoring; the earlier "crash" was a misread.
+- Robustness suite added (tools/robustness_suite.py, placements via --placement at:x,y,yaw,roll,pitch, --scale);
+  running full11 + lean5 in tiles mode -> /workspace/gmr-bench/suite/suite_results.json
+- lean5 787 run failed at start because of the corrupted config; must be relaunched.
+
+Update 17:22 ET
+- density 787 full11 (crane 10 stops, 17+16 robot stops incl. density round, 2.5 mm mean): 94.62 / 99.58 / 99.89 %,
+  sim 44.0 min, computer 2036 s (contended with sweep), 353M pts, PLY 4.23 GB (zip 3.34), peak 2.7 GB, pose err 0.31 mean, 0 collisions.
+- Suite v1 (old logic) full11: corner_SW 1.2 m found 67.1/70.1 %; corner_NW 0.4 m found 18.4/32.7 % (1 stop only);
+  under catwalk 0.4 m found 24.2/38.9 % (2 stops, 1 skipped). Fix: candidate rings at 1/1.6/2.5x standoff +
+  "every quarter around the object gets a stop if reachable". Suite rerunning (suite_v1 kept).
+- Running: suite (full11, lean5, tiles mode) and b_density_lean5 (787, density mode, lean5).
+
+Update 17:57 ET
+- Suite v2 found: tile border was one tile (4 cm at 1.5 m) so small-object edges were never read -> border now
+  clip(25 % of size, 0.3, 1.0) m; robots may cross unseen corner floor (blind cone under catwalk scanners)
+  with +0.2 m clearance. Suite now runs in density mode (full11, lean5): /workspace/gmr-bench/suite.
+- So far full11 density: corner_SW 1.2 m 69.4/71.2 % 10.5 min; corner_NW 0.4 m 33.0/49.7 % 7.4 min;
+  under catwalk 0.4 m 50.7/57.4 % 7.3 min; all found, 0 collisions.
+- pytest 3 passed. default_mode: density added to config.
+
+Update 18:30 ET
+- Suite (density mode, before the robot-route fix) complete for full11 and lean5: all 12 cases found, 0 collisions except
+  full11 upside_down (1 robot-robot near miss: robots planned only around each other's current spot).
+- Fix: a robot now keeps clear of the other robot's whole route while that robot is still driving, and waits if blocked.
+  Rerunning upside_down + corner_NW on both layouts -> /workspace/gmr-bench/suite_fix.
+- 787 density lean5 (5 RTC360): 96.38 / 99.70 / 99.94 %, sim 43.6 min, computer 2132 s (contended), 401M pts, 4.82 GB PLY,
+  pose err 0.31 mean / 0.88 max, 53 stops, 0 collisions, peak 2.3 GB.
+  vs full11 (11 RTC360): 94.62 / 99.58 / 99.89 %, sim 44.0 min, 2036 s, 353M pts, 4.23 GB.
+- BOM estimate: RTC360 package about $82.9k new / $39.6k used. full11 new $1.126M; lean5 new about $0.62M, lean5 used about $0.41M.
+
+Update 18:45 ET
+- tools/searchability.py (hangar STL + config only): share of the floor where a 0.3 m cube gets >= 20 survey beams
+  from >= 1 / >= 2 static scanners: full11 99.6/98.8 %, lean7m (4 mid-wall 6 m units + crane) 98.8/94.9 %,
+  lean6 95.9/61.0 %, lean7 (4 corners) 95.6/73.1 %, lean5 89.8/39.8 %.
+- Running: suite lean7m (density) and 787 density lean7m; suite_fix (upside_down, corner_NW on full11/lean5).
+
+Update 18:40 ET
+- New general fixes: (1) robot candidate stops are kept only if a robot can actually drive there (connected safe floor);
+  (2) if a chosen stop is unreachable, use the nearest reachable floor within 1.5 m. corner_SW lean7m 56.9 -> 68.7 % (3 mm).
+- suite_final (full11 5/6, lean7m 6/6, lean5 6/6 done): all found, 0 collisions, 0 skipped stops. Regression: under_catwalk
+  dropped to ~25 % (3 stops) because the reachability check used +0.2 m clearance on seen floor too. Fixed to match path
+  planning (seen floor normal clearance, unseen +0.2); retesting -> suite_fix3.
+- 787 lean7m run: merging (started 17:47, code before these fixes).
+
+Update 18:50 ET
+- 787 density lean7m (7 RTC360): 96.07 / 99.71 / 99.96 %, sim 42.9 min, computer 2874 s (shared CPU with 4 other jobs),
+  386M pts, PLY 4.63 GB, 50 stops, pose err 0.30 mean / 0.72 max, 0 collisions.
+- suite_final full11 done (6/6). Path fallback now also uses "seen floor normal clearance OR unseen +0.2" (same as the
+  reachability check). Retesting corner_SW + under_catwalk on lean7m -> suite_fix4.
+
+Update 19:05 ET
+- Root cause of corner skips: a robot parked legally inside the planning margin (near a wall/object) could not leave,
+  and the reachability check then saw no reachable floor at all. Fix: open the 0.8 m disc around where a robot stands
+  for planning. lean7m: corner_SW 65.3 % (2 skipped), under_catwalk 50.9 %, corner_NW 34.6 %.
+- Final suite on final code running: /workspace/gmr-bench/suite_final2_{full11,lean7m,lean5}.
+
+Update 19:35 ET
+- suite_final2 (final code) done for full11 / lean7m / lean5: all 18 found, 0 collisions. Table in decision_log section 19.
+- Recommendation: lean7m (4 mid-wall 6 m catwalk units + crane + 2 MiR250 = 7 RTC360): about $0.79M new / $0.49M used,
+  vs full11 $1.13M / $0.65M, lean5 about $0.63M / $0.41M. active_layout set to lean7m.
+- PLY: 2.5 mm mean merge, float32 xyz, zipped (4 mm option documented for ~1.8 GB).
+- Next: sync + commit on PC, re-push Space.

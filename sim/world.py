@@ -5,10 +5,12 @@ gets this object; it only talks to sim.api.ScanAPI.
 """
 import numpy as np
 import open3d as o3d
+
+from common.o3dutil import add_mesh
 import trimesh
 
 from common.targets import sphere_centres
-from common.geometry import rot_z
+from common.geometry import rot_z, rot_xyz
 
 
 def _legacy(mesh_trimesh):
@@ -40,13 +42,13 @@ class SimWorld:
         # One ray-casting scene with everything a laser could hit.
         self.scene = o3d.t.geometry.RaycastingScene()
         for m in (self.hangar, self.spheres, self.object):
-            self.scene.add_triangles(o3d.t.geometry.TriangleMesh.from_legacy(_legacy(m)))
+            add_mesh(self.scene, m.vertices, m.faces)
         # Separate scenes so collision checks can ask "how close to the object?"
         # and "how close to the hangar?" on their own.
         self.object_scene = o3d.t.geometry.RaycastingScene()
-        self.object_scene.add_triangles(o3d.t.geometry.TriangleMesh.from_legacy(_legacy(self.object)))
+        add_mesh(self.object_scene, self.object.vertices, self.object.faces)
         self.hangar_scene = o3d.t.geometry.RaycastingScene()
-        self.hangar_scene.add_triangles(o3d.t.geometry.TriangleMesh.from_legacy(_legacy(self.hangar)))
+        add_mesh(self.hangar_scene, self.hangar.vertices, self.hangar.faces)
 
     def _place(self, obj, placement, seed):
         """Put the object in the hangar.
@@ -57,6 +59,8 @@ class SimWorld:
         random : random spin about z and random floor position, retried until
                  it keeps 1 m from walls (the brief promises >= 1 m clearance).
         """
+        if placement.startswith("at:"):
+            return self._place_at(obj, placement)
         lo, hi = obj.bounds
         inside = lo[0] > -40 and hi[0] < 40 and lo[1] > -36 and hi[1] < 36 and lo[2] > -0.1 and hi[2] < 30
         if placement == "as_is" and inside:
@@ -79,6 +83,34 @@ class SimWorld:
             if lo[0] > -38.5 and hi[0] < 38.5 and lo[1] > -34.5 and hi[1] < 34.5:
                 return o
         raise RuntimeError("could not place the object inside the hangar")
+
+    def _place_at(self, obj, spec):
+        """'at:x,y[,yaw[,roll,pitch]]' (metres, degrees): spin/tilt the object,
+        rest it on the floor, centre it on (x, y). Used by the robustness suite
+        (corners, under the catwalk, upside down). Refuses placements that
+        touch the hangar: the brief promises the object is clear of structure."""
+        v = [float(t) for t in spec[3:].split(",")]
+        x, y = v[0], v[1]
+        yaw = v[2] if len(v) > 2 else 0.0
+        roll, pitch = (v[3], v[4]) if len(v) > 4 else (0.0, 0.0)
+        o = obj.copy()
+        c = (o.bounds[0] + o.bounds[1]) / 2
+        o.apply_translation(-c)
+        T = np.eye(4)
+        T[:3, :3] = rot_xyz(roll, pitch, yaw)
+        o.apply_transform(T)
+        o.apply_translation([x, y, -o.bounds[0][2]])
+        return o
+
+    def clearance_to_hangar(self):
+        """Smallest gap between the object and any hangar surface, ignoring the floor (m)."""
+        pts = self.object.sample(20000) if len(self.object.faces) else self.object.vertices
+        d = self.hangar_scene.compute_distance(o3d.core.Tensor(pts.astype(np.float32))).numpy()
+        not_floor = d < pts[:, 2] - 0.02          # nearest hangar surface is closer than the floor below
+        structure = float(d[not_floor].min()) if not_floor.any() else 99.0
+        lo, hi = self.object.bounds                 # inner wall faces: x = +-40 m, y = +-36 m
+        walls = min(40 - max(abs(lo[0]), abs(hi[0])), 36 - max(abs(lo[1]), abs(hi[1])))
+        return min(structure, float(walls))
 
     # --- simple queries used by the scanner model and collision checks ---
     def cast(self, rays):
