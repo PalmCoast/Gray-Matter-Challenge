@@ -116,6 +116,14 @@ fixed_scanners:
 crane_scanner:
   units:
     - {id: CRANE, model: RTC360, mount: inverted, park_xy: [-12.0, 6.0], z: 19.0}
+    # crane4 only: three more RTC360s hung under the BRIDGE girder (they travel along x
+    # with the bridge but stay at their y while the trolley moves). Short outriggers put
+    # them 2 m off the girder centreline so the trolley and hook pass freely, and below
+    # the girder bottom (about 19.4 m). From 19 m they look at the object from the side
+    # (up to ~45 degrees off vertical), which the hook scanner straight above cannot.
+    - {id: K_BS, model: RTC360, mount: inverted, carrier: bridge, offset_x: -2.0, y: -22.0, z: 19.0}
+    - {id: K_BM, model: RTC360, mount: inverted, carrier: bridge, offset_x:  2.0, y:   0.0, z: 19.0}
+    - {id: K_BN, model: RTC360, mount: inverted, carrier: bridge, offset_x: -2.0, y:  22.0, z: 19.0}
   bridge_x_range_m: [-36.0, 36.0]         # runway length inside the walls, minus end stops
   trolley_y_range_m: [-32.0, 32.0]        # bridge span minus trolley end stops
   bridge_speed_m_s: 0.5                   # ASSUMPTION: Demag/Konecranes bridges run 5-40 m/min (variable speed)
@@ -153,6 +161,15 @@ layouts:
     crane: [CRANE]
     mobile: [AMR_A, AMR_B]
     mode_overrides: {max_amr_stations: 28, density_extra_amr: 16}
+  crane4:                                 # 10 devices: 4 RTC360 on the crane + 4 catwalk mid-walls + 1 MiR250 with RTC360
+    fixed: [C6_N, C6_S, C6_W, C6_E]
+    crane: [CRANE, K_BS, K_BM, K_BN]
+    mobile: [AMR_A]
+    mode_overrides: {max_amr_stations: 24, density_extra_amr: 12}
+  crane4_norobot:                         # 10 devices, no robot: 4 on the crane + 6 catwalk
+    fixed: [C6_N, C6_S, C6_W, C6_E, C12_NW, C12_SE]
+    crane: [CRANE, K_BS, K_BM, K_BN]
+    mobile: []
   max20:                                  # comparison, cost no object: 20 devices = 16 RTC360 + 4 MiR250
     fixed: [C12_NW, C12_NE, C12_SW, C12_SE, C6_N, C6_S, C6_W, C6_E, L_NW, L_SW, L_SE]
     crane: [CRANE]

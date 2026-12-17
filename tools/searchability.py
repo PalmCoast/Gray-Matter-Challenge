@@ -35,8 +35,13 @@ def main():
     X, Y = np.meshgrid(xs, ys, indexing="ij")
     P = np.stack([X.ravel(), Y.ravel(), np.full(X.size, 0.3)], 1)
     units = {u["id"]: (np.array(u["xyz"], float), u["mount"]) for u in cfg["fixed_scanners"]["units"]}
+    bx, ty = cfg["crane_scanner"]["units"][0]["park_xy"]          # crane parked
     for u in cfg["crane_scanner"]["units"]:
-        units[u["id"]] = (np.array([*u["park_xy"], u["z"]], float), u["mount"])
+        if u.get("carrier", "trolley") == "bridge":
+            xy = (bx + u.get("offset_x", 0.0), u["y"])
+        else:
+            xy = (bx + u.get("offset_x", 0.0), ty + u.get("offset_y", 0.0))
+        units[u["id"]] = (np.array([*xy, u["z"]], float), u["mount"])
     rows = []
     for name, lay in cfg["layouts"].items():
         hits = []

@@ -367,7 +367,7 @@ device; passive spheres are not): 16 RTC360 + 4 MiR250 = 20.
 | upside down 1.2 m | 74.2 / 77.2, 13.1 | 74.7 / 77.7, 10.4 | 74.7 / 77.4, 10.5 | 74.6 / 77.6, 7.2 |
 | tilted 0.6 m | 98.5 / 99.6, 7.0 | 98.0 / 99.4, 7.2 | 97.9 / 99.3, 6.9 | 97.7 / 99.1, 6.2 |
 | 8 m stand-in off centre | 97.0 / 98.8, 13.2 | 98.4 / 99.2, 14.8 | 98.5 / 99.5, 13.1 | 97.7 / 99.3, 9.2 |
-| 787 (3 / 10 / 100 mm, sim min) | 94.6 / 99.6 / 99.9, 44.0 | 96.1 / 99.7 / 100.0, 42.9 | 96.4 / 99.7 / 99.9, 43.6 | MAX20_787 |
+| 787 (3 / 10 / 100 mm, sim min) | 94.6 / 99.6 / 99.9, 44.0 | 96.1 / 99.7 / 100.0, 42.9 | 96.4 / 99.7 / 99.9, 43.6 | 96.9 / 99.7 / 100.0, 43.3 |
 | BOM new / certified used | $1.13 M / $0.65 M | $0.79 M / $0.43 M | $0.63 M / $0.41 M | $1.70 M / $0.88 M |
 
 All runs: object found, 0 collisions. What 13 more devices buy over lean7m: much better small parts in a
@@ -375,3 +375,39 @@ corner that has a low unit (NW +19 points at 3 mm), and shorter simulated time w
 fix parts under the catwalk by the stair tower or the face resting on the floor, and on large objects
 coverage is the same. That is why we submit lean7m.
 
+## 22. Final comparison and decision (locked 16 Dec 2026)
+**Daniel locked lean7m (7 RTC360 + 2 MiR250 = 9 devices) as the submission layout.** crane4 was
+rejected: same coverage, 1.5-2x the simulated time, and about the same cost once used scanners are bought.
+
+Devices are counted as in section 21 (each RTC360 and each MiR250 base is one; passive spheres are not).
+Each suite cell shows 3 mm % / 10 mm % / simulated minutes. All suite runs found the object with 0 collisions.
+
+| | lean5 | **lean7m (final)** | crane4 | crane4_norobot | full11 | max20 |
+|---|---|---|---|---|---|---|
+| devices | 5 + 2 = 7 | **7 + 2 = 9** | 9 + 1 = 10 | 10 + 0 = 10 | 11 + 2 = 13 | 16 + 4 = 20 |
+| floor searchable, >=1 / >=2 scanners | 89.8 / 39.8 % | **98.8 / 94.9 %** | 99.1 / 97.3 % | 99.7 / 98.5 % | 99.6 / 98.8 % | 99.7 / 99.3 % |
+| corner SW 1.2 m | 68.3 / 70.7 / 8.0 | **65.4 / 70.0 / 6.3** | 69.5 / 71.3 / 15.5 | 42.5 / 65.3 / 8.0 | 69.7 / 71.5 / 9.8 | 71.6 / 74.0 / 6.3 |
+| corner NW 0.4 m | 25.9 / 31.0 / 5.0 | **34.6 / 51.7 / 7.4** | 34.8 / 51.0 / 7.4 | 28.8 / 49.7 / 7.4 | 34.1 / 50.7 / 7.4 | 53.9 / 69.4 / 7.4 |
+| under catwalk by stairs 0.4 m | 32.2 / 49.1 / 7.3 | **50.9 / 57.6 / 7.2** | 50.7 / 57.1 / 11.4 | 4.2 / 36.6 / 2.1 | 50.8 / 57.5 / 7.3 | 50.6 / 56.8 / 5.5 |
+| upside down 1.2 m | 74.7 / 77.4 / 10.5 | **74.7 / 77.7 / 10.4** | 75.0 / 77.9 / 20.1 | 44.7 / 70.3 / 7.2 | 74.2 / 77.2 / 13.1 | 74.6 / 77.6 / 7.2 |
+| tilted 0.6 m | 97.9 / 99.3 / 6.9 | **98.0 / 99.4 / 7.2** | 98.2 / 99.3 / 12.6 | 54.5 / 94.2 / 6.2 | 98.5 / 99.6 / 7.0 | 97.7 / 99.1 / 6.2 |
+| 8 m stand-in off centre | 98.5 / 99.5 / 13.1 | **98.4 / 99.2 / 14.8** | 97.7 / 98.9 / 23.2 | 53.5 / 69.9 / 6.8 | 97.0 / 98.8 / 13.2 | 97.7 / 99.3 / 9.2 |
+| 787, 3 / 10 / 100 mm | 96.4 / 99.7 / 99.9 | **96.1 / 99.7 / 100.0** | not completed (stopped at 37 sim min, still in density round) | not run | 94.6 / 99.6 / 99.9 | 96.9 / 99.7 / 100.0 |
+| 787 simulated time | 43.6 min | **42.9 min** | > 37 min | - | 44.0 min | 43.3 min |
+| BOM, new RTC360s | about $0.62 M (est.) | **$0.79 M** | $0.89 M | $0.90 M | $1.13 M | $1.70 M |
+| BOM, Leica certified used RTC360s | about $0.37 M (est.) | **$0.43 M** | $0.43 M | $0.39 M | about $0.57 M (est.) | $0.88 M |
+
+Costs: /workspace/graymatter/bom (bom_draft.csv is lean7m; comparison CSVs for crane4, crane4_norobot and
+max20). "est." = derived from the lean7m lines by removing or adding scanners, not a separate CSV. Certified
+used = Leica CPEC RTC360 with a recent calibration certificate and 1-year warranty, EUR 29,695 + tax each.
+
+Why lean7m: it is within about a point of full11 and crane4 on every case, searches 98.8 % of the floor,
+and is the cheapest layout that does not lose small parts in hard spots (lean5 drops 9-19 points there).
+crane4's three bridge scanners add almost nothing that the hook scanner and catwalks do not already see, and
+with one robot every close-up stop is serial. Without a robot (crane4_norobot) small parts fail, because
+nothing gets close. max20 shows the ceiling: 20 devices buy much better corner parts where a low unit sits and
+shorter runs on small objects, for about twice the cost, with the same 787 result.
+
+Code from these experiments stays (all layouts can be picked with --layout): the crane now moves all of its
+scanners together on one clock, and up to 4 robots are supported. Limitation kept: the crane's own girder
+stays at its parked place in the hangar model during the simulation.

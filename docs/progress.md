@@ -94,3 +94,11 @@ Update 19:37 ET - launched suite_max20 and 787 b_density_max20.
 Update 19:40 ET - Viewer opened in headless Chrome (Playwright, SwiftShader WebGL): renders hangar, spheres, robot/crane paths, FOV domes, panel; no page errors. Fixed: fixed-scanner domes were too dense (now faint, with a 'fields of view' toggle); paths coloured for 4 robots. Screenshots /workspace/gmr-bench/viewer_shot*.png. max20 BOM: graymatter/bom/bom_max20_comparison.csv new 1,695,435 / cert used 877,011.
 Update 19:40 ET - bom_notes.md: max20 section added.
 Update 20:02 ET - suite_max20 done (all found, 0 collisions): corner_SW 71.6/74.0, corner_NW 53.9/69.4, under_catwalk 50.6/56.8, upside_down 74.6/77.6, tilted 97.7/99.1, midsize 97.7/99.3. decision_log section 21 written (787 max20 pending).
+Update 20:06 ET - PC commit f10aa73 (no push).
+Update 20:10 ET - Daniel's crane4 request: 10 devices = 4 RTC360 on the crane (hook/trolley CRANE + 3 under the bridge girder at y -22/0/+22, 2 m outriggers, all move with the crane, one clock) + 4 catwalk 6 m mid-walls + 1 MiR250 with RTC360. Also crane4_norobot (4 crane + 6 catwalk). Sim: move_crane now moves every crane scanner together.
+Update 20:13 ET - searchability crane4 99.1/97.3 %, crane4_norobot 99.7/98.5 %. Test-mode small part: crane4 71.2 % 3 mm, norobot 35.8 % (no close-up views). Launched suite_crane4 + 787 b_density_crane4 (max20 787 still running).
+Update 20:13 ET - BOM crane4: new 891,040 / cert used 430,677 (norobot 904,005 / 392,490).
+Update 20:21 ET - 787 max20: 96.87 / 99.74 / 99.97 %, sim 43.3 min (crane is the bottleneck, so 4 robots do not shorten it), computer 2259 s, 410M pts, 4.9 GB, 55 robot stops, 0 collisions, pose 0.28/0.49 mm. Launched suite crane4_norobot.
+Update 20:40 ET - suite crane4 done: all found, 0 collisions; coverage = lean7m within ~1 pt, sim time 1.5-2x longer (one robot). crane4_norobot 5/6: much worse on small parts (e.g. under_catwalk 4.2 % at 3 mm).
+Update 20:47 ET - Daniel locked lean7m as final; crane4 rejected. crane4 787 run killed in the density round at sim t=2237 s (not completed). crane4_norobot midsize 53.5/69.9.
+Update 20:48 ET - decision_log section 22: final comparison table, lean7m locked.

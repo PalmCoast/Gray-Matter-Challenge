@@ -65,8 +65,9 @@ class ScanAPI:
             self.scanner_on_h[u["id"]] = 0.0
             self._check_robot_pose(u["id"], true, 0.0)
         c = cfg.get("crane_scanner")
+        self.crane_rig = list(c["units"][0]["park_xy"]) if c else None   # [bridge x, trolley y]
         for u in [u for u in (c["units"] if c else []) if u["id"] in lay.get("crane", [])]:
-            x, y = u["park_xy"]
+            x, y = self._crane_unit_xy(u["id"], *self.crane_rig)
             nominal = make_pose(np.eye(3), [x, y, u["z"]])
             self.sensors[u["id"]] = dict(kind="crane", model=u["model"], mount=u["mount"], nominal=nominal,
                                          true=self._crane_arrival(nominal), believed=nominal, z=u["z"])
@@ -202,30 +203,54 @@ class ScanAPI:
                                xyz=[round(float(v), 3) for v in s["true"][:3, 3]]))
         return used / p["charge_ratio"] * 3600
 
+    def _crane_unit(self, unit_id):
+        return next(u for u in self.cfg["crane_scanner"]["units"] if u["id"] == unit_id)
+
+    def _crane_unit_xy(self, unit_id, bx, ty):
+        """Where a crane-carried scanner is for bridge position bx and trolley position ty.
+        Trolley units (default) move in x and y; bridge units only in x."""
+        u = self._crane_unit(unit_id)
+        if u.get("carrier", "trolley") == "bridge":
+            return bx + u.get("offset_x", 0.0), u["y"]
+        return bx + u.get("offset_x", 0.0), ty + u.get("offset_y", 0.0)
+
     def move_crane(self, crane_id, x, y, start_time=None):
-        """Move the crane scanner over floor point (x, y). Bridge (x) and trolley (y)
-        move at the same time. Returns the pose the crane encoders report."""
-        s = self.sensors[crane_id]
+        """Move the crane so that scanner crane_id ends over floor point (x, y) (a bridge-
+        mounted scanner can only change x). Bridge (x) and trolley (y) move at the same
+        time, and EVERY scanner on the crane moves with it (one crane, one clock).
+        Returns the pose the crane encoders report for crane_id."""
         c = self.cfg["crane_scanner"]
-        x = float(np.clip(x, *c["bridge_x_range_m"]))
-        y = float(np.clip(y, *c["trolley_y_range_m"]))
-        t = self.clock[crane_id] if start_time is None else max(self.clock[crane_id], start_time)
-        a = s["believed"][:2, 3]
-        b = np.array([x, y])
-        dt = max(self._trapezoid_time(abs(b[0] - a[0]), c["bridge_speed_m_s"], c["acceleration_m_s2"]),
-                 self._trapezoid_time(abs(b[1] - a[1]), c["trolley_speed_m_s"], c["acceleration_m_s2"]))
-        n = max(2, int(np.linalg.norm(b - a) / 0.25) + 1)
-        for k in range(n):
-            f = k / (n - 1)
-            self._check_crane_xy(crane_id, a + f * (b - a), t + f * dt)
-        believed = make_pose(np.eye(3), [x, y, s["z"]])
-        s["true"] = self._crane_arrival(believed)
-        s["believed"] = believed
+        on_crane = [k for k, v in self.sensors.items() if v["kind"] == "crane"]
+        u = self._crane_unit(crane_id)
+        bx0, ty0 = self.crane_rig
+        bx = float(np.clip(x - u.get("offset_x", 0.0), *c["bridge_x_range_m"]))
+        ty = ty0 if u.get("carrier", "trolley") == "bridge" else float(np.clip(y - u.get("offset_y", 0.0), *c["trolley_y_range_m"]))
+        t = max(self.clock[k] for k in on_crane)
+        if start_time is not None:
+            t = max(t, start_time)
+        dt = max(self._trapezoid_time(abs(bx - bx0), c["bridge_speed_m_s"], c["acceleration_m_s2"]),
+                 self._trapezoid_time(abs(ty - ty0), c["trolley_speed_m_s"], c["acceleration_m_s2"]))
+        n = max(2, int(np.hypot(bx - bx0, ty - ty0) / 0.25) + 1)
         t1 = t + dt + c["settle_s"]
-        self.trace.append(dict(agent=crane_id, kind="crane_move", t0=round(t, 1), t1=round(t1, 1),
-                               path=[[round(float(a[0]), 2), round(float(a[1]), 2)], [round(x, 2), round(y, 2)]]))
-        self.clock[crane_id] = t1
-        return believed.copy()
+        for k in on_crane:
+            s = self.sensors[k]
+            a = np.array(self._crane_unit_xy(k, bx0, ty0))
+            b = np.array(self._crane_unit_xy(k, bx, ty))
+            for i in range(n):
+                f = i / (n - 1)
+                self._check_crane_xy(k, a + f * (b - a), t + f * dt)
+            believed = make_pose(np.eye(3), [b[0], b[1], s["z"]])
+            s["true"] = self._crane_arrival(believed)
+            s["believed"] = believed
+            self.trace.append(dict(agent=k, kind="crane_move", t0=round(t, 1), t1=round(t1, 1),
+                                   path=[[round(float(a[0]), 2), round(float(a[1]), 2)], [round(float(b[0]), 2), round(float(b[1]), 2)]]))
+            self.clock[k] = t1
+        self.crane_rig = [bx, ty]
+        return self.sensors[crane_id]["believed"].copy()
+
+    def crane_pose_reported(self, crane_id):
+        """Encoder-reported pose of any scanner on the crane (after a move)."""
+        return self.sensors[crane_id]["believed"].copy()
 
     def _crane_arrival(self, believed):
         e = self.cfg["crane_scanner"]["position_error_sigma"]

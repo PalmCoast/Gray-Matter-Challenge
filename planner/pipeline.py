@@ -338,13 +338,16 @@ class Planner:
                                         reason="move would pass too close above the object"))
                 continue
             T0 = self.api.move_crane(cid_name, goal[0], goal[1])
-            cid = self.api.capture(cid_name, fine)
-            T, info = self._register(cid_name, cid, T0, fine)
-            self.crane_T[cid_name] = T
             pos = T0[:3, 3]
-            n, step = self._read(cid, cid_name, T, targets_fn(), fine)
-            self.log("   %-6s stop (%6.1f,%6.1f) pose by %-18s spheres %3d  object pts %9d  t=%6.0fs"
-                     % (cid_name, T[0, 3], T[1, 3], info["method"], info["spheres_used"], n, self.api.clock[cid_name]))
+            # every scanner on the crane moved with it: all of them scan at this stop
+            for k in cranes:
+                Tk0 = T0 if k == cid_name else self.api.crane_pose_reported(k)
+                cid = self.api.capture(k, fine)
+                T, info = self._register(k, cid, Tk0, fine)
+                self.crane_T[k] = T
+                n, step = self._read(cid, k, T, targets_fn(), fine)
+                self.log("   %-6s stop (%6.1f,%6.1f) pose by %-18s spheres %3d  object pts %9d  t=%6.0fs"
+                         % (k, T[0, 3], T[1, 3], info["method"], info["spheres_used"], n, self.api.clock[k]))
 
     # ------------------------------------------------------------ robots
     def _choose_robot(self, C, P, N, acc, n, sides=True):
