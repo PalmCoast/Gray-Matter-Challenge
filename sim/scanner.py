@@ -12,7 +12,9 @@ model is deliberately not best case (the brief asks for realistic tolerances).
 """
 import numpy as np
 
+import os
 from common.geometry import directions, apply
+from common.timing import timed
 
 
 class RTC360:
@@ -32,6 +34,7 @@ class RTC360:
         self.sig_r0 = acc["range_accuracy_mm"] / 1000 * k
         self.sig_rppm = acc["range_accuracy_ppm"] * 1e-6 * k
         self.sig_ang = np.deg2rad(acc["angular_accuracy_arcsec"] / 3600) * k
+        self.fast_noise = bool(int(os.environ.get("GMR_FAST_NOISE", model_cfg.get("fast_noise", 0))))
 
     def scan_window(self, T_true, step_deg, az_range, el_range, max_chunk=3_000_000):
         """Yield point chunks (scanner frame, float32) for one angle window."""
@@ -51,15 +54,36 @@ class RTC360:
             d_local = directions(A.ravel(), E.ravel())
             d_world = d_local @ R.T
             rays = np.hstack([np.broadcast_to(t, d_world.shape), d_world])
-            rng_true = self.world.cast(rays)
+            with timed("sim: ray cast"):
+                rng_true = self.world.cast(rays)
             ok = np.isfinite(rng_true) & (rng_true >= rmin) & (rng_true <= rmax)
             if not ok.any():
                 continue
             r = rng_true[ok]
             n = len(r)
-            # Noisy measurement: perturb range and both angles.
-            r = r + self.rng.normal(0, 1, n) * (self.sig_r0 + self.sig_rppm * r)
-            a_noisy = np.deg2rad(A.ravel()[ok]) + self.rng.normal(0, self.sig_ang, n)
-            e_noisy = np.deg2rad(E.ravel()[ok]) + self.rng.normal(0, self.sig_ang, n)
-            d = np.stack([np.cos(e_noisy) * np.cos(a_noisy), np.cos(e_noisy) * np.sin(a_noisy), np.sin(e_noisy)], -1)
+            if self.fast_noise:
+                # Same noise model, cheaper maths: float32 random numbers, and the small
+                # angle errors applied along the beam's own azimuth / elevation directions
+                # (first-order; the error of that is ~1e-9 rad, far below the noise itself).
+                with timed("sim: noise"):
+                    dl = d_local[ok].astype(np.float32)
+                    g = self.rng.standard_normal((3, n), dtype=np.float32)
+                    r = r.astype(np.float32)
+                    r = r + g[0] * (np.float32(self.sig_r0) + np.float32(self.sig_rppm) * r)
+                    da, de = g[1] * np.float32(self.sig_ang), g[2] * np.float32(self.sig_ang)
+                    ce = np.sqrt(dl[:, 0] ** 2 + dl[:, 1] ** 2)
+                    k = de * dl[:, 2] / np.maximum(ce, np.float32(1e-6))
+                    d = np.empty_like(dl)
+                    d[:, 0] = dl[:, 0] - da * dl[:, 1] - k * dl[:, 0]
+                    d[:, 1] = dl[:, 1] + da * dl[:, 0] - k * dl[:, 1]
+                    d[:, 2] = dl[:, 2] + de * ce
+                    out = d * r[:, None]
+                yield out
+                continue
+            with timed("sim: noise"):
+                # Noisy measurement: perturb range and both angles.
+                r = r + self.rng.normal(0, 1, n) * (self.sig_r0 + self.sig_rppm * r)
+                a_noisy = np.deg2rad(A.ravel()[ok]) + self.rng.normal(0, self.sig_ang, n)
+                e_noisy = np.deg2rad(E.ravel()[ok]) + self.rng.normal(0, self.sig_ang, n)
+                d = np.stack([np.cos(e_noisy) * np.cos(a_noisy), np.cos(e_noisy) * np.sin(a_noisy), np.sin(e_noisy)], -1)
             yield (d * r[:, None]).astype(np.float32)

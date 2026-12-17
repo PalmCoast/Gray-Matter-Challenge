@@ -45,6 +45,11 @@ def _cloud_sample(ply_path, n=MAX_CLOUD):
     return base64.b64encode(xyz.tobytes()).decode("ascii"), int(len(xyz)), total
 
 
+def crane_park_x(cfg):
+    from common import crane_geom
+    return crane_geom.park_x(cfg)
+
+
 def build(out_dir, layout=None):
     cfg = load_config()
     log = json.load(open(os.path.join(out_dir, "run_log.json"), encoding="utf-8"))
@@ -56,9 +61,16 @@ def build(out_dir, layout=None):
         spheres=np.round(sphere_centres(cfg), 3).tolist(), sphere_d=cfg["targets"].get("sphere_diameter_m", 0.2),
         keep_range=cfg["planning"]["keep_range_m"], el_up=sc["elevation_upright_deg"],
         el_inv=sc["elevation_inverted_deg"], robot_scanner_z=cfg["mobile_scanners"]["units"][0]["scanner_height_m"],
-        n_cloud=n_cloud, n_total=n_total)
+        n_cloud=n_cloud, n_total=n_total,
+        crane_park=crane_park_x(cfg), crane_hist=log.get("crane_bridge_history", []))
     html = TEMPLATE.replace("__DATA__", json.dumps(data, default=float))
-    html = html.replace("__HANGAR__", _b64(repo_path(cfg["hangar_stl"])))
+    import trimesh
+    from common import crane_geom
+    h = trimesh.load(repo_path(cfg["hangar_stl"]), force="mesh")
+    sv, sf, cv, cf = crane_geom.split(h.vertices, h.faces, crane_geom.park_x(cfg))
+    stl_b64 = lambda V, F: base64.b64encode(trimesh.Trimesh(V, F, process=False).export(file_type="stl")).decode("ascii")
+    html = html.replace("__HANGAR__", stl_b64(sv, sf))
+    html = html.replace("__CRANE__", stl_b64(cv, cf) if len(cf) else "")
     html = html.replace("__MIR__", _b64(os.path.join(ROOT, "assets", "models", "mir250_base_dfki.stl")))
     html = html.replace("__RTC__", _b64(os.path.join(ROOT, "assets", "models", "rtc360_from_datasheet.stl")))
     html = html.replace("__CLOUD__", cloud)
@@ -94,6 +106,10 @@ scene.add(new THREE.HemisphereLight(0xffffff,0x334455,1.2)); const dl=new THREE.
 // hangar: translucent shell + light wireframe
 const hg=geo("__HANGAR__");
 scene.add(new THREE.Mesh(hg,new THREE.MeshLambertMaterial({color:0x8899aa,transparent:true,opacity:0.12,side:THREE.DoubleSide,depthWrite:false})));
+// crane bridge girder: moves along x with the crane (from the run's crane history)
+let craneMesh=null; if("__CRANE__".length>10){ craneMesh=new THREE.Mesh(geo("__CRANE__"),new THREE.MeshLambertMaterial({color:0xd9a441,transparent:true,opacity:0.55,side:THREE.DoubleSide})); scene.add(craneMesh); } window.craneMesh=craneMesh;
+function craneX(t){ const H=D.crane_hist; if(!H.length) return D.crane_park; let x=H[0][2];
+  for(const [t0,t1,a,b] of H){ if(t<t0) break; if(t>=t1) x=b; else { x=a+(t-t0)/Math.max(t1-t0,1e-9)*(b-a); break; } } return x; }
 const floor=new THREE.Mesh(new THREE.PlaneGeometry(80,72),new THREE.MeshLambertMaterial({color:0x30343a})); floor.position.z=0.001; scene.add(floor);
 // cloud
 const cg=new THREE.BufferGeometry(); const cp=new Float32Array(b64("__CLOUD__")); cg.setAttribute('position',new THREE.BufferAttribute(cp,3));
@@ -144,6 +160,7 @@ function update(t){
     if(p){ a.g.position.x=p[0]; a.g.position.y=p[1]; if(a.s.kind=='mobile') a.g.rotation.z=p[2]; }
     a.dome.visible=document.getElementById('fov').checked&&a.scans.some(e=>t>=e.t0&&t<e.t1);
   }
+  if(craneMesh) craneMesh.position.x=craneX(t)-D.crane_park;
   for(const [c,m] of colMarks) m.visible=t>=c.time_s;
   const mm=Math.floor(t/60), ss=Math.floor(t%60); document.getElementById('clock').textContent=mm+':'+String(ss).padStart(2,'0')+' / '+Math.floor(T1/60)+' min (simulated)';
 }
@@ -157,7 +174,7 @@ document.getElementById('ui').innerHTML=
  '<p class="'+(D.collisions.length?'bad':'ok')+'">'+D.collisions.length+' collision events</p>'+D.collisions.map(c=>'<div class=bad>t='+c.time_s+'s '+c.who+' vs '+c.with+': '+c.note+'</div>').join('')+
  '<h3>Events</h3>'+(D.events.length?D.events.map(e=>'<div>'+JSON.stringify(e)+'</div>').join(''):'<small>none (no skipped stops, no charging needed)</small>')+
  '<h3>Show</h3><label><input type=checkbox id=cb checked> point cloud</label> <label><input type=checkbox id=big> bigger product models (x8)</label> <label><input type=checkbox id=fov checked> fields of view</label>'+
- '<p><small>Blue domes = catwalk scanners, orange = crane scanner, green = robot scanners, drawn while that scanner is scanning, radius = range we keep. White balls = surveyed reference spheres (drawn 2.5x).</small></p>';
+ '<p><small>Gold beam = crane bridge (moves with the crane). Blue domes = catwalk scanners, orange = crane scanner, green = robot scanners, drawn while that scanner is scanning, radius = range we keep. White balls = surveyed reference spheres (drawn 2.5x).</small></p>';
 document.getElementById('cb').onchange=e=>cloud.visible=e.target.checked;
 document.getElementById('big').onchange=e=>{for(const a of Object.values(agents)) for(const c of a.g.children) if(c.geometry===rtcG||c.geometry===mirG) c.scale.setScalar(e.target.checked?8:1);};
 let t=0, playing=false, last=performance.now();

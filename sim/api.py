@@ -9,6 +9,7 @@ Everything named eval_... is for scoring and logging only. The planner must
 not call those (tests/test_separation.py checks the planner's source code).
 """
 import numpy as np
+from common import crane_geom
 
 from common.geometry import make_pose, rot_xyz, rot_z, apply
 from sim.scanner import RTC360
@@ -21,7 +22,7 @@ class ScanAPI:
         self.rng = np.random.default_rng(seed + 1000)
         self.collisions = []            # Rule 17: every collision is recorded here
         self.checks = {"robot_vs_hangar": 0, "robot_vs_object": 0, "robot_vs_robot": 0,
-                       "crane_vs_object": 0, "crane_vs_hangar": 0, "fixed_vs_object": 0}
+                       "crane_vs_object": 0, "crane_vs_hangar": 0, "fixed_vs_object": 0, "girder_vs_object": 0}
         self.captures = {}              # capture id -> details (true pose kept here only)
         self.clock = {}                 # seconds used by each agent (scanner or robot)
         self.timeline = {}              # robot id -> list of (t0, t1, xy0, xy1) for robot-robot checks
@@ -66,6 +67,8 @@ class ScanAPI:
             self._check_robot_pose(u["id"], true, 0.0)
         c = cfg.get("crane_scanner")
         self.crane_rig = list(c["units"][0]["park_xy"]) if c else None   # [bridge x, trolley y]
+        px = crane_geom.park_x(cfg)
+        self.crane_history = [(0.0, 0.0, px, px)]     # (t_start, t_end, x_from, x_to) of the bridge
         for u in [u for u in (c["units"] if c else []) if u["id"] in lay.get("crane", [])]:
             x, y = self._crane_unit_xy(u["id"], *self.crane_rig)
             nominal = make_pose(np.eye(3), [x, y, u["z"]])
@@ -110,6 +113,7 @@ class ScanAPI:
         self.trace.append(dict(agent=sensor_id, kind="scan", setting=setting, t0=round(t0, 1),
                                t1=round(self.clock[sensor_id], 1), xyz=[round(float(v), 3) for v in s["true"][:3, 3]]))
         self.captures[cid] = dict(sensor=sensor_id, setting=setting, step=rs["step_deg"],
+                                  crane_x=crane_geom.x_at(self.crane_history, t0),
                                   true=s["true"].copy(), t_start=t0, t_end=self.clock[sensor_id],
                                   scanner=RTC360(self.world, model, s["mount"], np.random.default_rng(self.rng.integers(1 << 31)),
                                                  max_range=rs.get("max_range_m")))
@@ -124,6 +128,7 @@ class ScanAPI:
         c = self.captures[capture_id]
         if step_deg < c["step"] * 0.999:
             raise ValueError("asked for finer beams than the scan recorded")
+        self.world.set_crane_x(c["crane_x"])          # where the crane bridge was during this scan
         yield from c["scanner"].scan_window(c["true"], step_deg, az_range, el_range)
 
     def battery_hours_left(self, robot_id):
@@ -245,6 +250,16 @@ class ScanAPI:
             self.trace.append(dict(agent=k, kind="crane_move", t0=round(t, 1), t1=round(t1, 1),
                                    path=[[round(float(a[0]), 2), round(float(a[1]), 2)], [round(float(b[0]), 2), round(float(b[1]), 2)]]))
             self.clock[k] = t1
+        # the bridge girder itself sweeps from bx0 to bx: check it against the object
+        m = max(2, int(abs(bx - bx0) / 0.5) + 1)
+        for i in range(m):
+            f = i / (m - 1)
+            self.checks["girder_vs_object"] = self.checks.get("girder_vs_object", 0) + 1
+            gap = self.world.crane_girder_gap_to_object(bx0 + f * (bx - bx0))
+            if gap < c["body_clearance_m"]:
+                self._log_collision("CRANE_BRIDGE", "object", [bx0 + f * (bx - bx0), ty, 19.5], t + f * dt,
+                                    "crane bridge girder touched the object (gap %.2f m)" % gap)
+        self.crane_history.append((t, t + dt, bx0, bx))
         self.crane_rig = [bx, ty]
         return self.sensors[crane_id]["believed"].copy()
 
@@ -265,7 +280,7 @@ class ScanAPI:
         self.checks["crane_vs_hangar"] += 1
         if self.world.dist_to_object(p)[0] < c["body_clearance_m"]:
             self._log_collision(crane_id, "object", p[0], t, "crane scanner touched the object")
-        if self.world.dist_to_hangar(p)[0] < 0.05:
+        if self.world.dist_to_static_hangar(p)[0] < 0.05:
             self._log_collision(crane_id, "hangar", p[0], t, "crane scanner touched the hangar")
 
     @staticmethod

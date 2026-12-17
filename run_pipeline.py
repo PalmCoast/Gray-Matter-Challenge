@@ -44,6 +44,8 @@ def main(argv=None, log=print):
     hangar = a.hangar or repo_path(cfg["hangar_stl"])
     os.makedirs(a.out, exist_ok=True)
     t0 = time.time()
+    from common import timing
+    timing.TOTALS.clear()
 
     # ---- simulator side (knows the object) ----
     from sim.world import SimWorld
@@ -66,9 +68,11 @@ def main(argv=None, log=print):
     if a.keep_raw:
         cfg["modes"][a.mode]["keep_raw"] = True
     planner = Planner(hangar, cfg, a.mode, api, os.path.join(a.out, "work"), log=log)
+    timing.TOTALS["setup (load meshes, build maps)"] = time.time() - t0
     result = planner.run()
     ply = os.path.join(a.out, "scan.ply")
-    n_pts = planner.store.write_ply(result["merged_files"], ply)
+    with timing.timed("write PLY"):
+        n_pts = planner.store.write_ply(result["merged_files"], ply)
     ply_mb = os.path.getsize(ply) / 1e6
     zip_mb = None if a.no_zip else planner.store.zip_file(ply, os.path.join(a.out, "scan.zip")) / 1e6
     t_planner = time.time() - t0
@@ -96,6 +100,8 @@ def main(argv=None, log=print):
                    method=cfg["modes"][a.mode].get("merge_method", "first")),
         simulated_time_to_full_scan_min=round(result["sim_time_s"] / 60, 1),
         computer_time_s=round(t_planner, 1),
+        runtime_breakdown_s=timing.report(), stored_points=int(result.get("stored_points", 0)),
+        speed_options=result.get("speed_options"),
         computer_time_with_scoring_s=round(time.time() - t0, 1), cpu_count=os.cpu_count(),
         robot_stops=result["stations"], size_info=result["size_info"],
         search_found_object_eval_only=found, clearance_to_hangar_m=round(gap, 2),
@@ -107,6 +113,7 @@ def main(argv=None, log=print):
                    agent_clocks_s=clocks, battery_hours_left=api.battery,
                    scanner_battery_used_h={k: round(v, 3) for k, v in api.scanner_on_h.items()},
                    poses_eval_only=pose_rows, trace_true_motion=api.trace,
+                   crane_bridge_history=[[round(float(v), 2) for v in h] for h in getattr(api, "crane_history", [])],
                    sensors={k: dict(kind=v["kind"], mount=v["mount"],
                                     nominal=[round(float(x), 3) for x in v["nominal"][:3, 3]])
                             for k, v in planner.sensors.items()})

@@ -19,15 +19,19 @@ Order of work
                extra crane / robot scans only there (reading only those beams).
   6. MERGE   - tiles are merged (voxel average) and written to one PLY.
 """
+import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np
+from common import crane_geom
+from common.timing import timed
 import open3d as o3d
 from scipy.spatial import cKDTree
 
 from common.geometry import apply, inverse, to_az_el, angle_window
 from planner.hangar_map import HangarMap
 from planner.registration import register_capture
-from planner.cloud_store import TiledCloudStore
+from planner.cloud_store import TiledCloudStore, voxel_reduce
 from planner.occupancy import FloorMap
 from planner.density import DensityTracker, side_density
 from planner import search
@@ -50,7 +54,18 @@ class Planner:
         self.api = api
         self.log = log
         self.hmap = HangarMap(hangar_stl, cfg)
-        self.store = TiledCloudStore(work_dir)
+        # Speed options (mode settings; env GMR_<NAME>=0/1/N overrides, for A/B timing).
+        def opt(name, default):
+            v = os.environ.get("GMR_" + name.upper())
+            return type(default)(int(v)) if v is not None else type(default)(self.mode.get(name, default))
+        self.opt_prereduce = opt("prereduce", True) and self.mode.get("merge_method", "first") == "mean" \
+            and not self.mode.get("keep_raw", False)
+        self.opt_workers = opt("process_workers", 3)
+        self.opt_crop = opt("crop_to_object", False)
+        self.obj_box = None
+        self.store = TiledCloudStore(work_dir, self.mode["merge_voxel_m"] if self.opt_prereduce else None)
+        self.hmap._build_grid()
+        self.pool = ThreadPoolExecutor(self.opt_workers) if self.opt_workers > 0 else None
         self.density = DensityTracker()
         self.work_dir = work_dir
         pl = cfg["planning"]
@@ -66,6 +81,18 @@ class Planner:
         self.events = []
         self.target = float(self.mode.get("target_density_pts_m2", 60000))
         self.last_drive = {}                     # robot -> (route it last drove, time it finished)
+        px = crane_geom.park_x(cfg)
+        self.crane_hist = [(0.0, 0.0, px, px)]   # bridge moves we commanded: (t_start, t_end, x_from, x_to)
+        self.cap_crane_x = {}                    # capture id -> bridge x during that scan
+
+    def _capture(self, sid, setting, start_time=None):
+        t0 = self.api.clock[sid] if start_time is None else max(self.api.clock[sid], start_time)
+        cid = self.api.capture(sid, setting, start_time=start_time)
+        self.cap_crane_x[cid] = crane_geom.x_at(self.crane_hist, t0)
+        return cid
+
+    def _use_capture(self, cid):
+        self.hmap.set_crane_x(self.cap_crane_x.get(cid, self.crane_hist[0][2]))
 
     # ------------------------------------------------------------ helpers
     def _el_limits(self, sensor_id):
@@ -80,6 +107,11 @@ class Planner:
         return self.cfg["planning"]["keep_range_m"]["mobile" if k == "mobile" else "fixed"]
 
     def _register(self, sensor_id, cid, T0, setting, use_spheres=True):
+        with timed("register (sparse read + ICP + spheres)"):
+            return self._register_inner(sensor_id, cid, T0, setting, use_spheres)
+
+    def _register_inner(self, sensor_id, cid, T0, setting, use_spheres=True):
+        self._use_capture(cid)
         T, info, sparse_world = register_capture(
             self.api, cid, T0, self.hmap, self._el_limits(sensor_id),
             self.mode["registration_step_deg"], self._step(setting), use_spheres)
@@ -99,16 +131,46 @@ class Planner:
         A return is called "object" if it is more than 3 cm from every hangar
         surface, is not on one of our spheres, and is within the trusted range.
         """
-        pts = np.vstack(chunks)
-        pts = pts[np.linalg.norm(pts, axis=1) < keep_range]
-        if len(pts) == 0:
+        return self._commit(self._compute(chunks, T, keep_range), sid, T)
+
+    def _compute(self, chunks, T, keep_range):
+        """The heavy, side-effect-free part of _process (safe to run on a worker thread)."""
+        with timed("process: transform + hangar filter"):
+            pts = np.vstack(chunks)
+            pts = pts[np.einsum("ij,ij->i", pts, pts) < keep_range * keep_range]
+            if len(pts) == 0:
+                return None
+            w = apply(T, pts.astype(np.float64))
+            if self.obj_box is not None:
+                lo, hi = self.obj_box
+                w = w[(w >= lo).all(1) & (w <= hi).all(1)]
+            obj = w[self.hmap.farther_than(w, self.cfg["planning"]["object_gap_m"])]
+        if self.opt_prereduce:
+            with timed("process: per-scan voxel average"):
+                keys, means, cnt = voxel_reduce(obj, self.mode["merge_voxel_m"])
+            with timed("process: sphere filter"):
+                keep = ~self.hmap.near_sphere(means)
+            return ("v", keys[keep], means[keep], cnt[keep])
+        with timed("process: sphere filter"):
+            obj = obj[~self.hmap.near_sphere(obj)]
+        return ("p", obj)
+
+    def _commit(self, res, sid, T):
+        if res is None:
             return 0
-        w = apply(T, pts.astype(np.float64))
-        d = self.hmap.distance(w)
-        obj = w[d > self.cfg["planning"]["object_gap_m"]]
-        obj = obj[~self.hmap.near_sphere(obj)]
-        self.store.add(obj.astype(np.float32), self.sensor_names.index(sid))
-        self.density.add(obj, T[:3, 3])
+        if res[0] == "v":
+            _, keys, means, cnt = res
+            with timed("store.add"):
+                self.store.add_reduced(keys, means, cnt)
+            with timed("density.add"):
+                self.density.add(means, T[:3, 3], weights=cnt)
+            self.floor.add_object(means[::20])
+            return int(cnt.sum())
+        obj = res[1]
+        with timed("store.add"):
+            self.store.add(obj.astype(np.float32), self.sensor_names.index(sid))
+        with timed("density.add"):
+            self.density.add(obj, T[:3, 3])
         self.floor.add_object(obj[::50])
         return len(obj)
 
@@ -178,16 +240,34 @@ class Planner:
         if len(near) == 0:
             return 0, 0.0
         wins, step = self._windows(T, near, self._el_limits(sid), setting)
-        kept, buf, nb = 0, [], 0
+        self._use_capture(cid)
+        kept, buf, nb, pending = 0, [], 0, []
+
+        def flush(buf):
+            nonlocal kept
+            if self.pool is None:
+                kept += self._process(buf, sid, T, rng)
+                return
+            # heavy filtering runs on worker threads while we keep reading beams
+            pending.append(self.pool.submit(self._compute, buf, T, rng))
+            while len(pending) > self.opt_workers or (pending and pending[0].done()):
+                kept += self._commit(pending.pop(0).result(), sid, T)
+
+        it_t = time.perf_counter()
         for az, el in wins:
             for chunk in self.api.rays(cid, step, az, el):
                 buf.append(chunk)
                 nb += len(chunk)
                 if nb > 3_000_000:
-                    kept += self._process(buf, sid, T, rng)
+                    self._t_rays += time.perf_counter() - it_t
+                    flush(buf)
+                    it_t = time.perf_counter()
                     buf, nb = [], 0
+        self._t_rays += time.perf_counter() - it_t
         if buf:
-            kept += self._process(buf, sid, T, rng)
+            flush(buf)
+        while pending:
+            kept += self._commit(pending.pop(0).result(), sid, T)
         return kept, step
 
     def _planning_model(self, min_count=20):
@@ -212,6 +292,7 @@ class Planner:
     # ------------------------------------------------------------ main run
     def run(self):
         t_wall = time.time()
+        self._t_rays = 0.0
         fixed = [k for k, v in self.sensors.items() if v["kind"] == "fixed"]
         cranes = [k for k, v in self.sensors.items() if v["kind"] == "crane"]
         mobile = [k for k, v in self.sensors.items() if v["kind"] == "mobile"]
@@ -222,17 +303,17 @@ class Planner:
         self.log("1/6 survey: %d static scanners take a low-resolution dome scan" % len(static))
         found, poses = [], {}
         for sid in static:
-            cid = self.api.capture(sid, survey, start_time=0.0)
+            cid = self._capture(sid, survey, start_time=0.0)
             T, info = self._register(sid, cid, self.sensors[sid]["nominal"], survey, use_spheres=False)
             poses[sid] = T
             el = self._el_limits(sid)
             read_step = max(self._step(survey), self.mode.get("survey_read_step_deg", 0.0))
             for chunk in self.api.rays(cid, read_step, (-180, 180), el):
                 w = apply(T, chunk.astype(np.float64))
-                d = self.hmap.distance(w)
-                cand = w[d > 0.10]
+                cand = w[self.hmap.farther_than(w, 0.10)]
                 found.append(cand[~self.hmap.near_sphere(cand, 0.15)])
-                self.floor.add_floor(w[(np.abs(w[:, 2]) < 0.05) & (d < 0.03)])
+                low = w[np.abs(w[:, 2]) < 0.05]
+                self.floor.add_floor(low[self.hmap.distance(low) < 0.03])
         found = np.vstack(found) if found else np.zeros((0, 3))
         self.sketch = search.object_model(found)
         if self.sketch is None:
@@ -240,6 +321,10 @@ class Planner:
         self.model = self.sketch
         lo, hi = search.extent(self.sketch)
         self.size_m = float(np.max(hi - lo))
+        if self.opt_crop:
+            # From now on, ignore returns far outside the object we found (they can only be hangar).
+            m = max(1.0, 0.25 * self.size_m)
+            self.obj_box = (lo - m, hi + m)
         self.floor.add_object(np.asarray(self.sketch.points))
         self.log("2/6 object found: x %.1f..%.1f  y %.1f..%.1f  z %.1f..%.1f m (%d sketch points)"
                  % (lo[0], hi[0], lo[1], hi[1], lo[2], hi[2], len(self.sketch.points)))
@@ -252,7 +337,7 @@ class Planner:
             if not (np.linalg.norm(sketch_pts - poses[sid][:3, 3], axis=1) < self._keep_range(sid)).any():
                 self.log("   %-7s object out of range, no fine scan" % sid)
                 continue
-            cid = self.api.capture(sid, fine, start_time=t_survey_done)
+            cid = self._capture(sid, fine, start_time=t_survey_done)
             T, info = self._register(sid, cid, poses[sid], fine)
             n, step = self._read(cid, sid, T, sketch_pts, fine)
             self.log("   %-7s pose by %-28s object points %9d (beam step %.4f deg)" % (sid, info["method"], n, step))
@@ -301,9 +386,17 @@ class Planner:
 
         # 6. MERGE -----------------------------------------------------------
         self.log("6/6 merging tiles")
-        merged = self.store.merge(self.mode["merge_voxel_m"], self.mode.get("merge_method", "first"),
-                                  keep_raw=self.mode.get("keep_raw", False))
+        with timed("merge (final voxel average per tile)"):
+            merged = self.store.merge(self.mode["merge_voxel_m"], self.mode.get("merge_method", "first"),
+                                      keep_raw=self.mode.get("keep_raw", False))
+        if self.pool is not None:
+            self.pool.shutdown()
+        from common import timing
+        timing.TOTALS["read beams (sim ray cast + noise)"] = self._t_rays
         return dict(merged_files=merged, raw_points=self.store.raw_points,
+                    stored_points=self.store.stored_points,
+                    speed_options=dict(prereduce=self.opt_prereduce, process_workers=self.opt_workers,
+                                       crop_to_object=self.opt_crop),
                     sim_time_s=max(self.api.clock.values()), wall_s=time.time() - t_wall,
                     size_info=size_info, stations=n_stops, events=self.events,
                     extent=[lo.tolist(), hi.tolist()])
@@ -337,12 +430,17 @@ class Planner:
                 self.events.append(dict(agent=cid_name, skipped_stop=[round(float(v), 2) for v in goal[:2]],
                                         reason="move would pass too close above the object"))
                 continue
+            t_before = max(self.api.clock[k] for k in cranes)
             T0 = self.api.move_crane(cid_name, goal[0], goal[1])
             pos = T0[:3, 3]
+            unit = next(u for u in self.cfg["crane_scanner"]["units"] if u["id"] == cid_name)
+            bx = float(T0[0, 3]) - unit.get("offset_x", 0.0)
+            self.crane_hist.append((t_before, self.api.clock[cid_name] - self.cfg["crane_scanner"]["settle_s"],
+                                    self.crane_hist[-1][3], bx))
             # every scanner on the crane moved with it: all of them scan at this stop
             for k in cranes:
                 Tk0 = T0 if k == cid_name else self.api.crane_pose_reported(k)
-                cid = self.api.capture(k, fine)
+                cid = self._capture(k, fine)
                 T, info = self._register(k, cid, Tk0, fine)
                 self.crane_T[k] = T
                 n, step = self._read(cid, k, T, targets_fn(), fine)
@@ -393,7 +491,7 @@ class Planner:
             start_xy = tuple(self.robot_T[r][:2, 3])
             T0 = self.api.drive(r, [tuple(p) for p in path], yaw)
             self.last_drive[r] = ([start_xy] + [tuple(p) for p in path], self.api.clock[r])
-            cid = self.api.capture(r, fine)
+            cid = self._capture(r, fine)
             T, info = self._register(r, cid, T0, fine)
             self.api.set_localisation(r, T)
             self.robot_T[r] = T

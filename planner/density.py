@@ -32,8 +32,9 @@ class DensityTracker:
     def __init__(self):
         self._codes, self._counts, self._pending = [], [], 0
 
-    def add(self, pts, sensor_pos):
-        """Count points per voxel and per 'looking direction' bin."""
+    def add(self, pts, sensor_pos, weights=None):
+        """Count points per voxel and per 'looking direction' bin. weights: how
+        many raw points each given point stands for (per-scan voxel averages)."""
         if len(pts) == 0:
             return
         k = np.floor(pts / VOX).astype(np.int64)
@@ -41,7 +42,14 @@ class DensityTracker:
         ax = np.abs(v).argmax(1)
         b = ax * 2 + (v[np.arange(len(v)), ax] < 0)
         code = _encode(k) * 6 + b
-        u, c = np.unique(code, return_counts=True)
+        if weights is None:
+            u, c = np.unique(code, return_counts=True)
+        else:
+            order = np.argsort(code)
+            cs = code[order]
+            st = np.flatnonzero(np.r_[True, cs[1:] != cs[:-1]])
+            u = cs[st]
+            c = np.add.reduceat(np.asarray(weights, np.int64)[order], st)
         self._codes.append(u)
         self._counts.append(c)
         self._pending += len(u)

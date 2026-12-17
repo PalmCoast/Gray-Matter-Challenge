@@ -49,19 +49,12 @@ def fit_sphere_centre(pts, c0, radius, iters=10):
     return c, rms
 
 
-def register_capture(api, cid, T0, hmap, el_limits, reg_step, capture_step, use_spheres=True, max_sphere_range=40.0):
-    """Return (estimated pose, info dict, sparse world points for mapping)."""
-    sparse = np.vstack(list(api.rays(cid, reg_step, (-180, 180), el_limits)) or [np.zeros((0, 3), np.float32)])
-    T1, fit = icp_to_hangar(sparse, T0, hmap)
-    info = dict(icp_fitness=round(float(fit), 3), spheres_used=0, method="hangar ICP")
-    if not use_spheres:
-        return T1, info, apply(T1, sparse)
-
-    # ---- predict which spheres the scanner should see -------------------
-    pos = T1[:3, 3]
+def _measure_spheres(api, cid, Tg, hmap, el_limits, capture_step, max_sphere_range, slack=0.0):
+    """Look for our reference spheres where pose guess Tg says they should be."""
+    pos = Tg[:3, 3]
     hit, dist = hmap.first_hit(pos, hmap.spheres)
     visible = (dist > 1.5) & (dist < max_sphere_range) & ((~np.isfinite(hit)) | (hit > dist - hmap.sphere_r * 1.5))
-    local_c = apply(inverse(T1), hmap.spheres[visible])
+    local_c = apply(inverse(Tg), hmap.spheres[visible])
     az, el, d = to_az_el(local_c)
     ok = (el > el_limits[0] + 1) & (el < el_limits[1] - 1)
     world_c = hmap.spheres[visible][ok]
@@ -71,7 +64,7 @@ def register_capture(api, cid, T0, hmap, el_limits, reg_step, capture_step, use_
     measured, surveyed, fits = [], [], []
     R = hmap.sphere_r
     for k in range(len(world_c)):
-        half = np.degrees(np.arctan2(R * 1.5 + 0.03, d[k]))
+        half = np.degrees(np.arctan2(R * 1.5 + 0.03 + slack, d[k]))
         if (2 * half / step) < 8:            # too far: too few beams on the sphere
             continue
         chunks = list(api.rays(cid, step, (az[k] - half, az[k] + half), (el[k] - half, el[k] + half)))
@@ -79,15 +72,44 @@ def register_capture(api, cid, T0, hmap, el_limits, reg_step, capture_step, use_
             continue
         p = np.vstack(chunks).astype(np.float64)
         dd = np.linalg.norm(p - local_c[k], axis=1)
-        p = p[dd < R + 0.04]
+        p = p[dd < R + 0.04 + slack]
         if len(p) < 25:
             continue
         c, rms = fit_sphere_centre(p, local_c[k], R)
-        if rms > 0.004 or np.linalg.norm(c - local_c[k]) > 0.05:
+        if rms > 0.004 or np.linalg.norm(c - local_c[k]) > 0.05 + slack:
             continue                          # partly hidden or a bad fit: skip it
         measured.append(c)
         surveyed.append(world_c[k])
         fits.append(rms)
+    return measured, surveyed
+
+
+
+def register_capture(api, cid, T0, hmap, el_limits, reg_step, capture_step, use_spheres=True, max_sphere_range=40.0):
+    """Return (estimated pose, info dict, sparse world points for mapping)."""
+    sparse = np.vstack(list(api.rays(cid, reg_step, (-180, 180), el_limits)) or [np.zeros((0, 3), np.float32)])
+    T1, fit = icp_to_hangar(sparse, T0, hmap)
+    info = dict(icp_fitness=round(float(fit), 3), spheres_used=0, method="hangar ICP")
+    if not use_spheres:
+        return T1, info, apply(T1, sparse)
+
+    # ---- predict which spheres the scanner should see, and fit them ------
+    # First from the ICP pose; if that finds too few (ICP can slide when the
+    # object hides much of the hangar), try again from the odometry guess.
+    measured, surveyed = _measure_spheres(api, cid, T1, hmap, el_limits, capture_step, max_sphere_range)
+    if len(measured) < 4 and np.linalg.norm(T1[:3, 3] - T0[:3, 3]) > 0.02:
+        # ICP usually gets the heading right even when it slides sideways, and
+        # odometry gets the position right to a few cm: combine the two, and
+        # search a little wider around each predicted sphere.
+        Th = T1.copy()
+        Th[:3, 3] = T0[:3, 3]
+        for Tg in (Th, T0):
+            m2, s2 = _measure_spheres(api, cid, Tg, hmap, el_limits, capture_step, max_sphere_range, slack=0.08)
+            if len(m2) > len(measured):
+                measured, surveyed = m2, s2
+                info["icp_slid_m"] = round(float(np.linalg.norm(T1[:3, 3] - T0[:3, 3])), 3)
+            if len(measured) >= 4:
+                break
     if len(measured) < 4:
         info["method"] = "hangar ICP (too few spheres)"
         return T1, info, apply(T1, sparse)

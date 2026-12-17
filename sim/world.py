@@ -7,6 +7,7 @@ import numpy as np
 import open3d as o3d
 
 from common.o3dutil import add_mesh
+from common import crane_geom
 import trimesh
 
 from common.targets import sphere_centres
@@ -39,16 +40,47 @@ class SimWorld:
             spheres.append(s)
         self.spheres = trimesh.util.concatenate(spheres)
 
-        # One ray-casting scene with everything a laser could hit.
-        self.scene = o3d.t.geometry.RaycastingScene()
-        for m in (self.hangar, self.spheres, self.object):
-            add_mesh(self.scene, m.vertices, m.faces)
-        # Separate scenes so collision checks can ask "how close to the object?"
-        # and "how close to the hangar?" on their own.
+        # The crane bridge girder is cut out of the hangar model and moved with the
+        # crane (common/crane_geom.py); everything else in the hangar is static.
+        self.crane_park_x = crane_geom.park_x(cfg)
+        sv, sf, self.crane_v, self.crane_f = crane_geom.split(self.hangar.vertices, self.hangar.faces, self.crane_park_x)
+        self.static_hangar = trimesh.Trimesh(sv, sf, process=False)
         self.object_scene = o3d.t.geometry.RaycastingScene()
         add_mesh(self.object_scene, self.object.vertices, self.object.faces)
+        # hangar without the crane: for the crane scanners' own clearance checks
+        self.static_scene = o3d.t.geometry.RaycastingScene()
+        add_mesh(self.static_scene, sv, sf)
+        self.crane_x = None
+        self.set_crane_x(self.crane_park_x)
+
+    def set_crane_x(self, x):
+        """Put the crane bridge at x (m) and rebuild the scenes that contain it."""
+        if self.crane_x is not None and abs(x - self.crane_x) < 1e-3:
+            return
+        self.crane_x = float(x)
+        cv = self.crane_v + np.array([x - self.crane_park_x, 0.0, 0.0])
+        # One ray-casting scene with everything a laser could hit.
+        self.scene = o3d.t.geometry.RaycastingScene()
+        for V, F in ((self.static_hangar.vertices, self.static_hangar.faces), (cv, self.crane_f),
+                     (self.spheres.vertices, self.spheres.faces), (self.object.vertices, self.object.faces)):
+            if len(F):
+                add_mesh(self.scene, V, F)
+        # "How close to the hangar?" (robots, catwalk scanners): hangar incl. the crane where it is now
         self.hangar_scene = o3d.t.geometry.RaycastingScene()
-        add_mesh(self.hangar_scene, self.hangar.vertices, self.hangar.faces)
+        add_mesh(self.hangar_scene, self.static_hangar.vertices, self.static_hangar.faces)
+        if len(self.crane_f):
+            add_mesh(self.hangar_scene, cv, self.crane_f)
+
+    def crane_girder_gap_to_object(self, x):
+        """Smallest gap (m) between the crane bridge at x and the object."""
+        if len(self.crane_f) == 0:
+            return 99.0
+        if not hasattr(self, "_crane_samples0"):
+            self._crane_samples0 = trimesh.Trimesh(self.crane_v, self.crane_f, process=False).sample(20000, seed=1)
+        return float(self.dist_to_object(self._crane_samples0 + np.array([x - self.crane_park_x, 0.0, 0.0])).min())
+
+    def dist_to_static_hangar(self, pts):
+        return self.static_scene.compute_distance(o3d.core.Tensor(np.asarray(pts, np.float32))).numpy()
 
     def _place(self, obj, placement, seed):
         """Put the object in the hangar.

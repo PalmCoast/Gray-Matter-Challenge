@@ -411,3 +411,32 @@ shorter runs on small objects, for about twice the cost, with the same 787 resul
 Code from these experiments stays (all layouts can be picked with --layout): the crane now moves all of its
 scanners together on one clock, and up to 4 robots are supported. Limitation kept: the crane's own girder
 stays at its parked place in the hangar model during the simulation.
+
+## 23. Runtime work and moving crane girder (16 Dec 2026, evening)
+
+**Goal:** the 787 computer time toward the brief's 20-minute target, losing at most 0.5 point of 3 mm coverage. General changes only. The planner still never reads the object STL.
+
+**Baseline profile** (787, lean7m, density, pre-change code, uncontended, under cProfile): 1873 s of computer time excluding scoring. The main costs were: filing points into tiles with np.unique(axis=0), 617 s; the sphere k-d tree test, 246 s; the final merge, 243 s; ray casting, 181 s; ICP, 110 s; density.add, 100 s; pose transforms and beam directions, 100 s.
+
+**Per-change A/B** (mid-size stand-in off centre, lean7m density, uncontended, each run against the previous one):
+
+| change | computer s before -> after | 3 mm % before -> after | kept? |
+|---|---|---|---|
+| 25 cm lower-bound distance grid for the hangar test, plus a sphere-test prefilter | 248.9 -> 226.8 | 98.36 -> 98.10 (*) | yes |
+| per-scan 2.5 mm voxel average (sum/count), weighted final merge | 227.8 -> 172.3 | 98.11 -> 98.07 | yes |
+| sphere-search retry fix (below), measured with the voxel average on | 183.9 | 98.66, pose max 0.45 mm | yes (bug fix) |
+| 3 worker threads filter scans while beams are read | 183.9 -> 168.1 | 98.66 -> 98.64 (identical cloud) | yes |
+| crop each scan to the found object box (+max(1 m, 25 %)) | 168.1 -> 179.3 | 98.64 -> 98.65 | no: slower, because the hangar test is already cheap; option kept, off |
+| float32 noise and first-order angle noise (no trig) | 183.9 -> 178.2 (sim noise 23.1 -> 19.0) | 98.66 -> 98.30 | no: within the rule, but the gain is small and it changes the simulator noise model; option kept, off |
+
+(*) That run had a 0.5 m pose error on one robot stop. See the fix below.
+
+**Bug found and fixed:** at one robot stop near the north wall, ICP slid 0.5 m sideways, so no spheres were found where the slid pose predicted them, and the stop kept the bad ICP pose (1.2 M ghost points, RMS 4.85 mm). Now, if the ICP pose finds fewer than 4 spheres, the planner searches again using the ICP heading with the odometry position, with an 8 cm wider window, then with odometry alone. After the fix, pose error is 0.32 mean / 0.45 max mm, and the RMS is 1.34 mm.
+
+**Final 787** (lean7m density, final code, nothing else running): 96.03 / 99.73 / 99.96 % within 3 / 10 / 100 mm; RMS 1.51 mm; 42.9 simulated min; **854.6 s (14.2 min) computer time, against 1873 s before** (1063 s including evaluation-only scoring); 386.2 M points; 4.63 GB PLY; 0 collisions (434 girder checks); pose error 0.29 mean / 0.72 max mm.
+
+Remaining costs (thread-summed, so they overlap): beam reading (sim cast plus noise), 336 s; transform and hangar filter, 314 s; per-scan voxel average, 160 s; final merge, 151 s; registration, 149 s; density.add, 90 s.
+
+**Future options, not done:** registering separate stops in parallel processes (it needs the sim's capture state shared across processes); downsampling more before ICP; the crop and fast-noise options above.
+
+**Moving crane girder:** the crane bridge triangles are split out of the hangar STL (common/crane_geom.py: every corner within 2.6 m of the parking line, z 19.2–26 m). The simulator re-places them at the bridge position recorded at each scan's start, so scans see the girder where it really is. The planner's map does the same, from the moves it commanded. Each bridge move checks the girder against the object every 0.5 m (counter girder_vs_object); a hit is logged as a CRANE_BRIDGE collision. The replay viewer draws the girder at its position over time. Tests: tests/test_crane_girder.py (the girder moves in ray casts; a 21.6 m post under the bridge path is flagged). Headless viewer check: the girder offset follows the run's bridge history (0 -> -10.47 -> -8.62 m) with no page errors.
