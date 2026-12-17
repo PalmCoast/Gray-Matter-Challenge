@@ -340,3 +340,38 @@ moves, settle, scanning and charging.
 **What is assumed rather than from a datasheet?** MiR250 turn rate, crane speeds and settle time, and the
 noise derating factor (1.25 on top of the RTC360 accuracy figures, on purpose not best case). Everything
 else in config/system.yaml has a source.
+
+## 21. Comparison: what 20 devices buy (max20, cost no object)
+Not the submission: lean7m is. This answers "if cost did not matter, what would you build?" within the
+brief's limit of 20 perception sensors, counted conservatively (each RTC360 and each MiR250 base is one
+device; passive spheres are not): 16 RTC360 + 4 MiR250 = 20.
+
+- 8 catwalk RTC360 (4 at 12 m corners, 4 at 6 m mid-walls), 1 on the crane trolley.
+- 3 RTC360 on low wall brackets (2.0 m, 0.6 m off both walls) in the NW, SW and SE corners. Why corners:
+  tools/max20_design.py scores every wall spot by how much of the 1-3 m floor band along the walls it lets us
+  see from the wall side (the side no robot can reach). Each low unit only helps about 3 % of that band, so
+  3 units cannot cover the walls; corners are the worst-served floor (two walls, robots reach only one
+  quarter around a part), and the NE corner is the stair tower.
+- 4 robots with RTC360s (docks in the two south corners and at the west and east mid-walls).
+- A closer-range, more accurate sensor (structured-light camera on a robot arm) was considered but not
+  simulated: our simulator models terrestrial laser scanners only, and adding a camera model honestly needs
+  its own projection, field-of-view and noise model from a datasheet. Not done.
+
+| | full11 | lean7m (submission) | lean5 | max20 |
+|---|---|---|---|---|
+| devices (RTC360 + MiR250) | 11 + 2 | 7 + 2 | 5 + 2 | 16 + 4 |
+| floor searchable (>= 1 / >= 2 scanners) | 99.6 / 98.8 % | 98.8 / 94.9 % | 89.8 / 39.8 % | 99.7 / 99.3 % |
+| corner SW 1.2 m (3 mm / 10 mm, sim min) | 69.7 / 71.5, 9.8 | 65.4 / 70.0, 6.3 | 68.3 / 70.7, 8.0 | 71.6 / 74.0, 6.3 |
+| corner NW 0.4 m | 34.1 / 50.7, 7.4 | 34.6 / 51.7, 7.4 | 25.9 / 31.0, 5.0 | **53.9 / 69.4**, 7.4 |
+| under catwalk by stairs 0.4 m | 50.8 / 57.5, 7.3 | 50.9 / 57.6, 7.2 | 32.2 / 49.1, 7.3 | 50.6 / 56.8, 5.5 |
+| upside down 1.2 m | 74.2 / 77.2, 13.1 | 74.7 / 77.7, 10.4 | 74.7 / 77.4, 10.5 | 74.6 / 77.6, 7.2 |
+| tilted 0.6 m | 98.5 / 99.6, 7.0 | 98.0 / 99.4, 7.2 | 97.9 / 99.3, 6.9 | 97.7 / 99.1, 6.2 |
+| 8 m stand-in off centre | 97.0 / 98.8, 13.2 | 98.4 / 99.2, 14.8 | 98.5 / 99.5, 13.1 | 97.7 / 99.3, 9.2 |
+| 787 (3 / 10 / 100 mm, sim min) | 94.6 / 99.6 / 99.9, 44.0 | 96.1 / 99.7 / 100.0, 42.9 | 96.4 / 99.7 / 99.9, 43.6 | MAX20_787 |
+| BOM new / certified used | $1.13 M / $0.65 M | $0.79 M / $0.43 M | $0.63 M / $0.41 M | $1.70 M / $0.88 M |
+
+All runs: object found, 0 collisions. What 13 more devices buy over lean7m: much better small parts in a
+corner that has a low unit (NW +19 points at 3 mm), and shorter simulated time with 4 robots. They do not
+fix parts under the catwalk by the stair tower or the face resting on the floor, and on large objects
+coverage is the same. That is why we submit lean7m.
+

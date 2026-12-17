@@ -78,9 +78,19 @@ Update 19:05 ET
   for planning. lean7m: corner_SW 65.3 % (2 skipped), under_catwalk 50.9 %, corner_NW 34.6 %.
 - Final suite on final code running: /workspace/gmr-bench/suite_final2_{full11,lean7m,lean5}.
 
-Update 19:35 ET
+Update 19:10 ET
 - suite_final2 (final code) done for full11 / lean7m / lean5: all 18 found, 0 collisions. Table in decision_log section 19.
 - Recommendation: lean7m (4 mid-wall 6 m catwalk units + crane + 2 MiR250 = 7 RTC360): about $0.79M new / $0.49M used,
   vs full11 $1.13M / $0.65M, lean5 about $0.63M / $0.41M. active_layout set to lean7m.
 - PLY: 2.5 mm mean merge, float32 xyz, zipped (4 mm option documented for ~1.8 GB).
 - Next: sync + commit on PC, re-push Space.
+Update 19:13 ET - PC commit 955c111 (no push); PC test-mode run OK (numpy 2.5.5, open3d 0.20). Re-pushing Space.
+Update 19:18 ET - Space re-pushed (commit 98b5256708), RUNNING; live small-part density/lean7m run OK (see live_part2.log).
+
+Update 19:32 ET - Daniel approved lean7m as THE submission layout. Next: (1) certified-used RTC360 research + BOM, (2) max20 comparison layout, (3) runtime/crane/viewer, (4) sync+commit, Space.
+Update 19:34 ET - Step 1 done: Leica CPEC sells certified pre-owned RTC360 (EUR 29,695 + tax, 1-yr warranty, Blue cert). lean7m BOM: new 788,441 / certified used 430,381. Files: graymatter/bom/bom_draft.csv + bom_notes.md (full11 kept as *_full11_base).
+Update 19:36 ET - Step 2: max20 = 8 catwalk + 3 low corner wall units (2.0 m; NE corner is the stair tower) + crane + 4 MiR250 with RTC360 = 16 RTC360 + 4 MiR250 = 20 devices. tools/max20_design.py showed low wall units only help locally (each ~3 % of the 1-3 m wall band), so they go to corners, the worst-served floor. Searchability max20 99.7/99.3 %.
+Update 19:37 ET - launched suite_max20 and 787 b_density_max20.
+Update 19:40 ET - Viewer opened in headless Chrome (Playwright, SwiftShader WebGL): renders hangar, spheres, robot/crane paths, FOV domes, panel; no page errors. Fixed: fixed-scanner domes were too dense (now faint, with a 'fields of view' toggle); paths coloured for 4 robots. Screenshots /workspace/gmr-bench/viewer_shot*.png. max20 BOM: graymatter/bom/bom_max20_comparison.csv new 1,695,435 / cert used 877,011.
+Update 19:40 ET - bom_notes.md: max20 section added.
+Update 20:02 ET - suite_max20 done (all found, 0 collisions): corner_SW 71.6/74.0, corner_NW 53.9/69.4, under_catwalk 50.6/56.8, upside_down 74.6/77.6, tilted 97.7/99.1, midsize 97.7/99.3. decision_log section 21 written (787 max20 pending).

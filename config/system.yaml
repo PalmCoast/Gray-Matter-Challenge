@@ -98,6 +98,12 @@ fixed_scanners:
     - {id: C6_S,  model: RTC360, mount: upright, xyz: [  0.0, -34.1, 7.45]}
     - {id: C6_W,  model: RTC360, mount: upright, xyz: [-38.1,   0.0, 7.45]}
     - {id: C6_E,  model: RTC360, mount: upright, xyz: [ 38.1,   0.0, 7.45]}
+    # max20 comparison only: low wall brackets in the three open corners (the NE corner
+    # is the stair tower). Corners are the floor robots serve worst: two walls, so a
+    # robot can only reach one quarter around a part there. 2.0 m high, 0.6 m off both walls.
+    - {id: L_NW,  model: RTC360, mount: upright, xyz: [-39.4,  35.4, 2.0]}
+    - {id: L_SW,  model: RTC360, mount: upright, xyz: [-39.4, -35.4, 2.0]}
+    - {id: L_SE,  model: RTC360, mount: upright, xyz: [ 39.4, -35.4, 2.0]}
 
 # -----------------------------------------------------------------------------
 # Scanner on the overhead crane (phase 2). An RTC360 hangs upside-down on a
@@ -147,6 +153,11 @@ layouts:
     crane: [CRANE]
     mobile: [AMR_A, AMR_B]
     mode_overrides: {max_amr_stations: 28, density_extra_amr: 16}
+  max20:                                  # comparison, cost no object: 20 devices = 16 RTC360 + 4 MiR250
+    fixed: [C12_NW, C12_NE, C12_SW, C12_SE, C6_N, C6_S, C6_W, C6_E, L_NW, L_SW, L_SE]
+    crane: [CRANE]
+    mobile: [AMR_A, AMR_B, AMR_C, AMR_D]
+    mode_overrides: {max_amr_stations: 32, density_extra_amr: 20}
   lean5:                                  # 2 catwalk corners + crane + 2 robots = 5 RTC360
     fixed: [C12_NW, C12_SE]
     crane: [CRANE]
@@ -160,6 +171,9 @@ mobile_scanners:
   units:
     - {id: AMR_A, platform: MiR250, model: RTC360, mount: upright, scanner_height_m: 0.60, dock_xy_yaw: [-36.0, -33.0, 0.0]}
     - {id: AMR_B, platform: MiR250, model: RTC360, mount: upright, scanner_height_m: 0.60, dock_xy_yaw: [ 36.0, -33.0, 180.0]}
+    # max20 only: two more robots, docked at the west and east mid-walls
+    - {id: AMR_C, platform: MiR250, model: RTC360, mount: upright, scanner_height_m: 0.60, dock_xy_yaw: [-36.0, 0.0, 0.0]}
+    - {id: AMR_D, platform: MiR250, model: RTC360, mount: upright, scanner_height_m: 0.60, dock_xy_yaw: [ 36.0, 0.0, 180.0]}
   robot_top_m: 0.75                       # deck 0.30 m + scanner 0.45 m with mount
 
 # -----------------------------------------------------------------------------

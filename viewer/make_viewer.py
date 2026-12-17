@@ -110,8 +110,8 @@ const rtcM=new THREE.MeshLambertMaterial({color:0xd8d8d8}), mirM=new THREE.MeshL
 const S=1; // real size; use the "bigger models" box to scale up for visibility
 function fovDome(kind){ // field of view: dome with the 60 deg blind cone cut out, radius = range we keep
   const r=kind=='mobile'?D.keep_range.mobile:D.keep_range.fixed;
-  const g=new THREE.SphereGeometry(r,32,12,0,Math.PI*2,0,Math.PI*150/180); g.rotateX(Math.PI/2);
-  const m=new THREE.Mesh(g,new THREE.MeshBasicMaterial({color:kind=='mobile'?0x33ff99:(kind=='crane'?0xffaa33:0x55aaff),wireframe:true,transparent:true,opacity:0.12}));
+  const g=new THREE.SphereGeometry(r,16,6,0,Math.PI*2,0,Math.PI*150/180); g.rotateX(Math.PI/2);
+  const m=new THREE.Mesh(g,new THREE.MeshBasicMaterial({color:kind=='mobile'?0x33ff99:(kind=='crane'?0xffaa33:0x55aaff),wireframe:true,transparent:true,opacity:kind=='fixed'?0.04:0.15,depthWrite:false}));
   m.visible=false; return m;}
 const agents={};
 for(const [id,s] of Object.entries(D.sensors)){
@@ -130,7 +130,7 @@ for(const [id,s] of Object.entries(D.sensors)){
 for(const e of D.trace) if(e.kind=='drive'||e.kind=='crane_move'){
   const z=e.kind=='drive'?0.05:D.sensors[e.agent].nominal[2]+0.3;
   const g=new THREE.BufferGeometry().setFromPoints(e.path.map(p=>new THREE.Vector3(p[0],p[1],z)));
-  scene.add(new THREE.Line(g,new THREE.LineBasicMaterial({color:e.agent=='AMR_A'?0x33ff99:(e.agent=='AMR_B'?0xff66cc:0xffaa33),transparent:true,opacity:0.5})));}
+  scene.add(new THREE.Line(g,new THREE.LineBasicMaterial({color:({AMR_A:0x33ff99,AMR_B:0xff66cc,AMR_C:0x66ccff,AMR_D:0xffff66}[e.agent]||0xffaa33),transparent:true,opacity:0.5})));}
 // collision markers
 const colMarks=D.collisions.map(c=>{const m=new THREE.Mesh(new THREE.SphereGeometry(0.6,12,8),new THREE.MeshBasicMaterial({color:0xff2222})); m.position.set(...c.where); m.visible=false; scene.add(m); return [c,m];});
 const T1=Math.max(1,...D.trace.map(e=>e.t1));
@@ -142,7 +142,7 @@ function update(t){
     let p=null;
     for(const e of a.moves){ if(t>=e.t0){ const f=e.t1>e.t0?Math.min(1,(t-e.t0)/(e.t1-e.t0)):1; p=posOnPath(e.path,f);} }
     if(p){ a.g.position.x=p[0]; a.g.position.y=p[1]; if(a.s.kind=='mobile') a.g.rotation.z=p[2]; }
-    a.dome.visible=a.scans.some(e=>t>=e.t0&&t<e.t1);
+    a.dome.visible=document.getElementById('fov').checked&&a.scans.some(e=>t>=e.t0&&t<e.t1);
   }
   for(const [c,m] of colMarks) m.visible=t>=c.time_s;
   const mm=Math.floor(t/60), ss=Math.floor(t%60); document.getElementById('clock').textContent=mm+':'+String(ss).padStart(2,'0')+' / '+Math.floor(T1/60)+' min (simulated)';
@@ -156,7 +156,7 @@ document.getElementById('ui').innerHTML=
  '<h3>Collision checks</h3><table>'+Object.entries(D.checks).map(([k,v])=>'<tr><td>'+k+'</td><td>'+v.toLocaleString()+'</td></tr>').join('')+'</table>'+
  '<p class="'+(D.collisions.length?'bad':'ok')+'">'+D.collisions.length+' collision events</p>'+D.collisions.map(c=>'<div class=bad>t='+c.time_s+'s '+c.who+' vs '+c.with+': '+c.note+'</div>').join('')+
  '<h3>Events</h3>'+(D.events.length?D.events.map(e=>'<div>'+JSON.stringify(e)+'</div>').join(''):'<small>none (no skipped stops, no charging needed)</small>')+
- '<h3>Show</h3><label><input type=checkbox id=cb checked> point cloud</label> <label><input type=checkbox id=big> bigger product models (x8)</label>'+
+ '<h3>Show</h3><label><input type=checkbox id=cb checked> point cloud</label> <label><input type=checkbox id=big> bigger product models (x8)</label> <label><input type=checkbox id=fov checked> fields of view</label>'+
  '<p><small>Blue domes = catwalk scanners, orange = crane scanner, green = robot scanners, drawn while that scanner is scanning, radius = range we keep. White balls = surveyed reference spheres (drawn 2.5x).</small></p>';
 document.getElementById('cb').onchange=e=>cloud.visible=e.target.checked;
 document.getElementById('big').onchange=e=>{for(const a of Object.values(agents)) for(const c of a.g.children) if(c.geometry===rtcG||c.geometry===mirG) c.scale.setScalar(e.target.checked?8:1);};
