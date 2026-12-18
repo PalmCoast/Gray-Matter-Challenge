@@ -88,14 +88,17 @@ parked at x = -12, trolley at y = 6, hook down to 19.5 m).
 
 ## 6. Collisions
 The simulator checks every drive: the robot footprint against the hangar and against the object
-(sim side only, 2 cm), and robot vs robot (0.98 m centre distance). Collisions are logged to
+(sim side only, 2 cm), and robot vs robot (0.98 m centre distance). Fixed catwalk scanners are
+checked against the object at startup. The crane girder moves with the hook (`common/crane_geom.py`)
+and is collision-checked against the object on every bridge move (434 checks, 0 collisions on the
+final 787 run, section 23). Collisions are logged to
 `run_log.json`. The planner avoids them by planning only through seen-free floor, blocking a
 1.6 m disc around the other robot, and skipping/deferring stops it cannot reach safely.
 An early run found AMR_B's dock inside the stair tower footprint (2 hangar collisions); the dock was
 moved and hangar structure below 2.5 m is now treated as a floor obstacle. Current runs: 0 collisions.
 
 ## 7. Time model
-Simulated time = drive (trapezoid: 1.2 m/s cruise, 0.5 m/s², ASSUMPTION) + turns (60°/s, ASSUMPTION)
+Simulated time = drive (trapezoid: 1.2 m/s cruise, 0.3 m/s²) + turns (60°/s, ASSUMPTION)
 + 3 s settle + scan time (RTC360 high 102 s / medium 51 s / low 26 s, now confirmed by the RTC360 user
 manual and the BIM Learning Center) + crane moves (bridge 0.5 m/s, trolley 0.33 m/s, 15 s settle,
 ASSUMPTION) + charging. HDR colour imaging is off (it would add about 60 s per scan and we do not use
@@ -163,8 +166,8 @@ bought and what it cost.
 34 minutes of computer time with over 700 M raw points still growing: not practical on an 8-core host.
 
 ## 13. 787 benchmark: options compared (box, 8 vCPU)
-Computer times for the phase 2 runs were measured while other runs shared the CPU, so they are upper
-bounds. Same object (b787_10.stl in place), same noise, same registration.
+Computer times for the earlier phase 2 runs were measured while other runs shared the CPU, so they are upper
+bounds. The lean7m row is the final uncontended run (section 23). Same object (b787_10.stl in place), same noise, same registration.
 
 | option | RTC360s | 3 mm | 10 mm | 100 mm | simulated time | computer time | output points | PLY |
 |---|---|---|---|---|---|---|---|---|
@@ -173,7 +176,7 @@ bounds. Same object (b787_10.stl in place), same noise, same registration.
 | **tiles**: only beams on the object, native density, 24 robot stops, no crane moves | 11 | 77.1 % | 98.8 % | 99.7 % | 25.6 min | 25 min | 453 M (1.5 mm) | 5.4 GB (3.4 GB at 2.5 mm) |
 | **density**: tiles + crane over the object (10 stops) + one density round (6 crane + 16 robot stops on thin patches), 2.5 mm mean merge | 11 | **94.6 %** | 99.6 % | 99.9 % | 44.0 min | 34 min | 353 M | 4.2 GB (zip 3.3) |
 | density, lean5 layout (2 catwalk corners + crane + 2 robots, more robot stops) | 5 | **96.4 %** | 99.7 % | 99.9 % | 43.6 min | 36 min | 401 M | 4.8 GB |
-| density, lean7m layout (4 mid-wall catwalk units + crane + 2 robots) | 7 | **96.1 %** | 99.7 % | 99.7 %0 | 42.9 min | 48 min (5 jobs sharing the CPU) | 386 M | 4.6 GB |
+| density, lean7m layout (4 mid-wall catwalk units + crane + 2 robots). Final run: RMS 1.51 mm, pose error 0.29 / 0.72 mm, 434 girder checks, 0 collisions | 7 | **96.03 %** | 99.73 % | 99.96 % | 42.9 min (42:52) | 854.6 s | 386.2 M | 4.63 GB |
 
 What each step bought: reading only object beams took 3 mm coverage from 47 % to 77 % at no extra
 hardware time. The moving crane plus density-driven extra scans took it to about 95 %: the tops of the
@@ -245,7 +248,7 @@ scanners (line of sight through catwalks, stair tower and crane, blind cones, ra
 | layout | RTC360s | floor searchable (>= 1 scanner) | (>= 2 scanners) | BOM, new RTC360s | BOM, used RTC360s |
 |---|---|---|---|---|---|
 | full11: 8 catwalk + crane + 2 robots | 11 | 99.6 % | 98.8 % | $1.13 M | $0.65 M |
-| **lean7m: 4 mid-wall (6 m) catwalk + crane + 2 robots** | 7 | **98.8 %** | **94.9 %** | about $0.79 M | about $0.49 M |
+| **lean7m: 4 mid-wall (6 m) catwalk + crane + 2 robots** | 7 | **98.8 %** | **94.9 %** | about $0.79 M | about $0.43 M |
 | lean7: 4 corner (12 m) catwalk + crane + 2 robots | 7 | 95.6 % | 73.1 % | about $0.79 M | about $0.49 M |
 | lean6: 3 catwalk + crane + 2 robots | 6 | 95.9 % | 61.0 % | about $0.71 M | about $0.45 M |
 | lean5: 2 catwalk corners + crane + 2 robots | 5 | 89.8 % | 39.8 % | about $0.63 M | about $0.41 M |
@@ -278,7 +281,7 @@ minutes / collisions / robot stops (skipped). All 18 runs: object found, 0 colli
 | upside down, 1.2 m | yes / 74.2 / 77.2 / 13.1 / 0 / 13 | yes / 74.7 / 77.7 / 10.4 / 0 / 12 | yes / 74.7 / 77.4 / 10.5 / 0 / 12 |
 | tilted 35/15 degrees, 0.6 m | yes / 98.5 / 99.6 / 7.0 / 0 / 8 | yes / 98.0 / 99.4 / 7.2 / 0 / 8 | yes / 97.9 / 99.3 / 6.9 / 0 / 8 |
 | 8 m stand-in off centre, rotated 37 degrees | yes / 97.0 / 98.8 / 13.2 / 0 / 13 | yes / 98.4 / 99.2 / 14.8 / 0 / 15 | yes / 98.5 / 99.5 / 13.1 / 0 / 13 |
-| 787 (section 13) | 94.6 / 99.6 / 44.0 min | 96.1 / 99.7 / 42.9 min | 96.4 / 99.7 / 43.6 min |
+| 787 (section 13) | 94.6 / 99.6 / 44.0 min | 96.03 / 99.73 / 42.9 min | 96.4 / 99.7 / 43.6 min |
 
 Small parts score low at 3 mm for physical reasons, not planning ones: the face on the floor is never
 visible, and faces 1.5 m from a wall can only be seen at a grazing angle (no robot fits in the gap).
@@ -367,7 +370,7 @@ device; passive spheres are not): 16 RTC360 + 4 MiR250 = 20.
 | upside down 1.2 m | 74.2 / 77.2, 13.1 | 74.7 / 77.7, 10.4 | 74.7 / 77.4, 10.5 | 74.6 / 77.6, 7.2 |
 | tilted 0.6 m | 98.5 / 99.6, 7.0 | 98.0 / 99.4, 7.2 | 97.9 / 99.3, 6.9 | 97.7 / 99.1, 6.2 |
 | 8 m stand-in off centre | 97.0 / 98.8, 13.2 | 98.4 / 99.2, 14.8 | 98.5 / 99.5, 13.1 | 97.7 / 99.3, 9.2 |
-| 787 (3 / 10 / 100 mm, sim min) | 94.6 / 99.6 / 99.9, 44.0 | 96.1 / 99.7 / 100.0, 42.9 | 96.4 / 99.7 / 99.9, 43.6 | 96.9 / 99.7 / 100.0, 43.3 |
+| 787 (3 / 10 / 100 mm, sim min) | 94.6 / 99.6 / 99.9, 44.0 | 96.03 / 99.73 / 99.96, 42.9 (42:52); RMS 1.51 mm; pose 0.29 / 0.72 mm; 854.6 s; 434 girder checks; 0 collisions | 96.4 / 99.7 / 99.9, 43.6 | 96.9 / 99.7 / 100.0, 43.3 |
 | BOM new / certified used | $1.13 M / $0.65 M | $0.79 M / $0.43 M | $0.63 M / $0.41 M | $1.70 M / $0.88 M |
 
 All runs: object found, 0 collisions. What 13 more devices buy over lean7m: much better small parts in a
@@ -392,14 +395,15 @@ Each suite cell shows 3 mm % / 10 mm % / simulated minutes. All suite runs found
 | upside down 1.2 m | 74.7 / 77.4 / 10.5 | **74.7 / 77.7 / 10.4** | 75.0 / 77.9 / 20.1 | 44.7 / 70.3 / 7.2 | 74.2 / 77.2 / 13.1 | 74.6 / 77.6 / 7.2 |
 | tilted 0.6 m | 97.9 / 99.3 / 6.9 | **98.0 / 99.4 / 7.2** | 98.2 / 99.3 / 12.6 | 54.5 / 94.2 / 6.2 | 98.5 / 99.6 / 7.0 | 97.7 / 99.1 / 6.2 |
 | 8 m stand-in off centre | 98.5 / 99.5 / 13.1 | **98.4 / 99.2 / 14.8** | 97.7 / 98.9 / 23.2 | 53.5 / 69.9 / 6.8 | 97.0 / 98.8 / 13.2 | 97.7 / 99.3 / 9.2 |
-| 787, 3 / 10 / 100 mm | 96.4 / 99.7 / 99.9 | **96.1 / 99.7 / 100.0** | not completed (stopped at 37 sim min, still in density round) | not run | 94.6 / 99.6 / 99.9 | 96.9 / 99.7 / 100.0 |
-| 787 simulated time | 43.6 min | **42.9 min** | > 37 min | - | 44.0 min | 43.3 min |
+| 787, 3 / 10 / 100 mm | 96.4 / 99.7 / 99.9 | **96.03 / 99.73 / 99.96; RMS 1.51 mm; pose 0.29 / 0.72 mm; 854.6 s; 434 girder checks; 0 collisions** | not completed (stopped at 37 sim min, still in density round) | not run | 94.6 / 99.6 / 99.9 | 96.9 / 99.7 / 100.0 |
+| 787 simulated time | 43.6 min | **42.9 min (42:52)** | > 37 min | - | 44.0 min | 43.3 min |
 | BOM, new RTC360s | about $0.62 M (est.) | **$0.79 M** | $0.89 M | $0.90 M | $1.13 M | $1.70 M |
 | BOM, Leica certified used RTC360s | about $0.37 M (est.) | **$0.43 M** | $0.43 M | $0.39 M | about $0.57 M (est.) | $0.88 M |
 
 Costs: /workspace/graymatter/bom (bom_draft.csv is lean7m; comparison CSVs for crane4, crane4_norobot and
 max20). "est." = derived from the lean7m lines by removing or adding scanners, not a separate CSV. Certified
 used = Leica CPEC RTC360 with a recent calibration certificate and 1-year warranty, EUR 29,695 + tax each.
+lean7m BOM: $788,441 new (range $616,025–$903,916) and $430,381 with Leica certified pre-owned scanners (range $303,150–$538,681). Integration labour is excluded, and there is no GMR software licence line.
 
 Why lean7m: it is within about a point of full11 and crane4 on every case, searches 98.8 % of the floor,
 and is the cheapest layout that does not lose small parts in hard spots (lean5 drops 9-19 points there).
@@ -409,8 +413,9 @@ nothing gets close. max20 shows the ceiling: 20 devices buy much better corner p
 shorter runs on small objects, for about twice the cost, with the same 787 result.
 
 Code from these experiments stays (all layouts can be picked with --layout): the crane now moves all of its
-scanners together on one clock, and up to 4 robots are supported. Limitation kept: the crane's own girder
-stays at its parked place in the hangar model during the simulation.
+scanners together on one clock, and up to 4 robots are supported. The crane's own girder moves with the hook
+(`common/crane_geom.py`) and is collision-checked against the object on every bridge move: 434 checks and 0 collisions
+on the final 787 run (section 23).
 
 ## 23. Runtime work and moving crane girder (16 Dec 2026, evening)
 
