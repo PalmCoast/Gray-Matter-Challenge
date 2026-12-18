@@ -9,7 +9,7 @@ python_version: '3.12'
 app_file: app.py
 pinned: false
 license: mit
-short_description: Hanger scan challenge
+short_description: Hangar scan challenge
 ---
 
 # Hangar Scan: autonomous multi-sensor scanning (simulation)

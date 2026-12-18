@@ -1,20 +1,11 @@
 # Phase 2 progress notes (box mirror /workspace/gmr-starter, bench outputs /workspace/gmr-bench)
 
-Status 2026-12-16 16:25 ET
-- DONE: crane scanner moves (sim/api.move_crane), object-tile beam reader, density tracker + density-driven NBV,
-  mean-voxel merge, xyz-only PLY + zip, layouts (full11/lean6/lean5) in config, BOM spec fixes in system.yaml,
-  dock charging, collision-check counters + true-motion trace, viewer (viewer/make_viewer.py, three.js),
-  MiR250 mesh (DFKI BSD-3) + own RTC360 model, mid-size stand-in (tools/make_midsize_standin.py),
-  Gradio app for ZeroGPU Space, Space live (PalmCoastAI/GrayMatter) after fixes: libegl1, STL via LFS,
-  open3d add_triangles from plain tensors.
-- Live small-part run through the Space (density mode, 40M budget version): 234 s end to end, 3 mm 74.5 %.
-- Bench 787 (box, 8 cores):
-  - phase-1 practice: 47.4 / 92.4 / 99.6 %, 25.1 min sim, 411 s, 1.1 GB PLY
-  - phase-1 full: stopped after 34 min computer, >715M raw points (impractical)
-  - tiles (native beams on object only, 24 robot stops, no crane): 77.06 / 98.79 / 99.67 %, 25.6 min sim,
-    1491 s computer (+266 s scoring), 453M pts, 5.4 GB PLY (zip 4.2 GB), peak RSS 2.8 GB
-- Bug found: density round marked 98 % thin (min over both faces counts the never-visible inner face). Fixing.
-- TODO: voxel sweep (running), density 787 full11 + lean5, mid-size, PC sync + commit, Space re-push, report.
+Status 2026-12-16 22:31 ET (commit 0313fab). The notes below are the working log; this header is the submitted result.
+- Layout: lean7m, 7 Leica RTC360 + 2 MiR250 (4 catwalk, 1 crane hook, 2 mobile).
+- Final 787, lean7m density, uncontended: 96.03% <= 3 mm, 99.73% <= 10 mm, 99.96% <= 100 mm; RMS 1.51 mm; pose error 0.29 / 0.72 mm; sim time 42.9 min (42:52); computer time 854.6 s; 434 girder checks; 0 collisions.
+- BOM: $788,441 new (range $616,025–$903,916) / $430,381 Leica certified pre-owned (range $303,150–$538,681). Integration labour excluded. No GMR software licence line.
+- Crane girder moves with the hook and is collision-checked against the object (decision_log section 23). pytest 5 passed.
+- Earlier TODOs (voxel sweep, density 787 full11 and lean5, mid-size, commit) are done. See the log below and decision_log section 23.
 
 Update 17:05 ET
 - Voxel sweep on the tiles 787 cloud (mean merge): 1.5 mm 77.04 % / 453M pts / 5.44 GB (zip 4.21);
